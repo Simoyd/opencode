@@ -261,9 +261,13 @@ describe("EventV2", () => {
         .publishTransaction((publisher) =>
           Effect.gen(function* () {
             yield* publisher.publish(SyncMessage, { id: aggregateID, text: "one" })
-            yield* publisher.publish(SyncMessage, { id: aggregateID, text: "two" }, {
-              commit: () => Effect.die("transaction member failed"),
-            })
+            yield* publisher.publish(
+              SyncMessage,
+              { id: aggregateID, text: "two" },
+              {
+                commit: () => Effect.die("transaction member failed"),
+              },
+            )
           }),
         )
         .pipe(Effect.exit)

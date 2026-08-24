@@ -67,11 +67,7 @@ const layer = Layer.effect(
         return yield* events.publishTransaction((publisher) =>
           use({
             publish: (definition, data, options) =>
-              publisher.publish(
-                definition,
-                data,
-                options?.location ? options : { ...options, location },
-              ),
+              publisher.publish(definition, data, options?.location ? options : { ...options, location }),
           }),
         )
       })
@@ -79,15 +75,16 @@ const layer = Layer.effect(
     const publishTaskAdmission: Interface["publishTaskAdmission"] = (input) =>
       publishTransaction((publisher) =>
         Effect.gen(function* () {
-          const sessionEvent = input.session.kind === "created"
-            ? yield* publisher.publish(SessionV1.Event.Created, {
-                sessionID: input.session.info.id,
-                info: input.session.info,
-              })
-            : yield* publisher.publish(SessionV1.Event.Updated, {
-                sessionID: input.session.info.id,
-                info: input.session.info,
-              })
+          const sessionEvent =
+            input.session.kind === "created"
+              ? yield* publisher.publish(SessionV1.Event.Created, {
+                  sessionID: input.session.info.id,
+                  info: input.session.info,
+                })
+              : yield* publisher.publish(SessionV1.Event.Updated, {
+                  sessionID: input.session.info.id,
+                  info: input.session.info,
+                })
           const parentPartEvent = yield* publisher.publish(SessionV1.Event.PartUpdated, {
             sessionID: input.parentPart.sessionID,
             part: input.parentPart,

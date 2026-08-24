@@ -614,10 +614,10 @@ const layer = Layer.effect(
             workspaceID: input.workspaceID ?? undefined,
             local: () => vcs.apply({ patch: sourcePatch }),
             remote: ({ target }) =>
-                HttpClientRequest.post(route(target.url, "/vcs/apply"), {
-                  headers: new Headers(target.headers),
-                  body: HttpBody.jsonUnsafe({ patch: sourcePatch }),
-                }),
+              HttpClientRequest.post(route(target.url, "/vcs/apply"), {
+                headers: new Headers(target.headers),
+                body: HttpBody.jsonUnsafe({ patch: sourcePatch }),
+              }),
             fallback: { applied: false },
           }).pipe(Effect.provide(AppNodeBuilderV1.build(InstanceStore.node)))
         }
@@ -800,9 +800,8 @@ const layer = Layer.effect(
         return yield* Effect.die(new Error(`Workspace ${id} spans multiple local instance directories`))
       }
       const removeWorkspace = Effect.gen(function* () {
-        yield* Effect.catchCause(
-          WorkspaceAdapterRuntime.remove(info),
-          () => Effect.logError("adapter not available when removing workspace", { type: row.type }),
+        yield* Effect.catchCause(WorkspaceAdapterRuntime.remove(info), () =>
+          Effect.logError("adapter not available when removing workspace", { type: row.type }),
         )
         yield* db.delete(WorkspaceTable).where(eq(WorkspaceTable.id, id)).run().pipe(Effect.orDie)
         return info
@@ -812,10 +811,7 @@ const layer = Layer.effect(
         yield* stopSync(id)
         return yield* removeWorkspace
       }
-      return yield* instanceStore.provide(
-        { directory },
-        runState.removeWorkspace(id, stopSync(id), removeWorkspace),
-      )
+      return yield* instanceStore.provide({ directory }, runState.removeWorkspace(id, stopSync(id), removeWorkspace))
     })
 
     const status = Effect.fn("Workspace.status")(function* () {

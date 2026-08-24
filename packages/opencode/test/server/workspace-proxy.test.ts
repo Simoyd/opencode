@@ -115,14 +115,13 @@ describe("HttpApi workspace proxy", () => {
   it.live("preserves upstream 5xx status, body, and content type while bounding the logged body", () =>
     Effect.gen(function* () {
       const body = JSON.stringify({ ref: "sandbox-failure", detail: "x".repeat(2500) })
-      const url = yield* listenServer(
-        () =>
-          Effect.succeed(
-            HttpServerResponse.text(body, {
-              status: 502,
-              contentType: "application/problem+json",
-            }),
-          ),
+      const url = yield* listenServer(() =>
+        Effect.succeed(
+          HttpServerResponse.text(body, {
+            status: 502,
+            contentType: "application/problem+json",
+          }),
+        ),
       )
       const request = HttpServerRequest.fromWeb(new Request("http://localhost/session/abc"))
       const httpClient = yield* HttpClient.HttpClient

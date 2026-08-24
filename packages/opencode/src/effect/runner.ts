@@ -123,10 +123,8 @@ export const make = <A, E = never>(
       ? Deferred.fail(done, new Cancelled()).pipe(Effect.asVoid)
       : Deferred.done(done, exit).pipe(Effect.asVoid)
 
-  const awaitDone = (
-    done: Deferred.Deferred<A, E | Cancelled>,
-    onInterrupt?: Effect.Effect<A, E>,
-  ) => Deferred.await(done).pipe(Effect.catchTag("RunnerCancelled", (error) => onInterrupt ?? Effect.die(error)))
+  const awaitDone = (done: Deferred.Deferred<A, E | Cancelled>, onInterrupt?: Effect.Effect<A, E>) =>
+    Deferred.await(done).pipe(Effect.catchTag("RunnerCancelled", (error) => onInterrupt ?? Effect.die(error)))
 
   const awaitCommit = <B, E2>(done: Deferred.Deferred<B, E2 | Cancelled>) =>
     Deferred.await(done).pipe(Effect.catchTag("RunnerCancelled", () => Effect.interrupt))
@@ -146,9 +144,7 @@ export const make = <A, E = never>(
         let handle: RunHandle<A, E>
         const fiber = yield* Deferred.await(gate).pipe(
           Effect.flatMap((accepted) =>
-            accepted
-              ? successor.work.pipe(Effect.onExit((exit) => finishCurrent(handle, exit)))
-              : Effect.interrupt,
+            accepted ? successor.work.pipe(Effect.onExit((exit) => finishCurrent(handle, exit))) : Effect.interrupt,
           ),
           Effect.forkIn(scope, { startImmediately: true }),
         )
@@ -179,7 +175,10 @@ export const make = <A, E = never>(
         return Effect.succeed([Effect.void, state] as const)
       }
       return reconcile({ ...state, current: undefined }).pipe(
-        Effect.map(([bookkeeping, nextState]) => [complete(handle.done, exit).pipe(Effect.andThen(bookkeeping)), nextState] as const),
+        Effect.map(
+          ([bookkeeping, nextState]) =>
+            [complete(handle.done, exit).pipe(Effect.andThen(bookkeeping)), nextState] as const,
+        ),
       )
     }).pipe(Effect.flatten)
   }
@@ -196,28 +195,30 @@ export const make = <A, E = never>(
     exit: Exit.Exit<B, E2>,
   ): Effect.Effect<void> =>
     SynchronizedRef.modifyEffect(ref, (state) => {
-        if (state._tag !== "Active" || state.successor?.id !== successorID) {
-          return Effect.succeed([Effect.void, state] as const)
-        }
-        const successor = state.successor
-        if (!successor.admissions.some((item) => item.id === admissionID)) {
-          return Effect.succeed([Effect.void, state] as const)
-        }
-        const admissions = successor.admissions.filter((item) => item.id !== admissionID)
-        const updated = Exit.isFailure(exit)
-          ? { ...successor, admissions }
-          : {
-              ...successor,
-              admissions,
-              accepted: true,
-              manual: successor.manual || manual,
-              work: successor.manual && !manual ? successor.work : work,
-              onInterrupt: successor.manual && !manual ? successor.onInterrupt : onInterrupt,
-            }
-        return reconcile({ ...state, successor: updated }).pipe(
-          Effect.map(([bookkeeping, nextState]) => [bookkeeping.pipe(Effect.andThen(complete(done, exit))), nextState] as const),
-        )
-      }).pipe(Effect.flatten)
+      if (state._tag !== "Active" || state.successor?.id !== successorID) {
+        return Effect.succeed([Effect.void, state] as const)
+      }
+      const successor = state.successor
+      if (!successor.admissions.some((item) => item.id === admissionID)) {
+        return Effect.succeed([Effect.void, state] as const)
+      }
+      const admissions = successor.admissions.filter((item) => item.id !== admissionID)
+      const updated = Exit.isFailure(exit)
+        ? { ...successor, admissions }
+        : {
+            ...successor,
+            admissions,
+            accepted: true,
+            manual: successor.manual || manual,
+            work: successor.manual && !manual ? successor.work : work,
+            onInterrupt: successor.manual && !manual ? successor.onInterrupt : onInterrupt,
+          }
+      return reconcile({ ...state, successor: updated }).pipe(
+        Effect.map(
+          ([bookkeeping, nextState]) => [bookkeeping.pipe(Effect.andThen(complete(done, exit))), nextState] as const,
+        ),
+      )
+    }).pipe(Effect.flatten)
 
   function admit<B, E2, R>(
     admission: Effect.Effect<B, E2, R>,
@@ -277,7 +278,7 @@ export const make = <A, E = never>(
           if (state._tag === "Exclusive" || state._tag === "Stopping") {
             return [{ _tag: "Busy" as const }, state] as const
           }
-          const successor = state._tag === "Idle" ? proposed : state.successor ?? proposed
+          const successor = state._tag === "Idle" ? proposed : (state.successor ?? proposed)
           successorID = successor.id
           const nextSuccessor = { ...successor, admissions: [...successor.admissions, operation] }
           return [
@@ -325,33 +326,34 @@ export const make = <A, E = never>(
           accepted: true,
           admissions: [],
         } satisfies Successor<A, E>
-        const result = yield* SynchronizedRef.modifyEffect(ref, (state): Effect.Effect<readonly [EnsureResult<A, E>, State<A, E>]> =>
-          Effect.gen(function* () {
-            if (state._tag === "Closed") return [{ _tag: "Closed" as const }, state] as const
-            if (state._tag === "Exclusive" || state._tag === "Stopping") {
-              return [{ _tag: "Busy" as const }, state] as const
-            }
-            if (
-              state._tag === "Active" &&
-              state.current?.kind === "Run" &&
-              !(yield* Deferred.isDone(state.current.done))
-            ) {
-              return [{ _tag: "Current" as const, run: state.current }, state] as const
-            }
-            const successor = state._tag === "Idle"
-              ? proposed
-              : state.successor
-                ? state.successor.accepted
-                  ? state.successor
-                  : { ...state.successor, accepted: true, work, onInterrupt }
-                : proposed
-            return [
-              { _tag: "Successor" as const, successor },
-              state._tag === "Idle"
-                ? { _tag: "Active", successor }
-                : { ...state, successor },
-            ] as const
-          }),
+        const result = yield* SynchronizedRef.modifyEffect(
+          ref,
+          (state): Effect.Effect<readonly [EnsureResult<A, E>, State<A, E>]> =>
+            Effect.gen(function* () {
+              if (state._tag === "Closed") return [{ _tag: "Closed" as const }, state] as const
+              if (state._tag === "Exclusive" || state._tag === "Stopping") {
+                return [{ _tag: "Busy" as const }, state] as const
+              }
+              if (
+                state._tag === "Active" &&
+                state.current?.kind === "Run" &&
+                !(yield* Deferred.isDone(state.current.done))
+              ) {
+                return [{ _tag: "Current" as const, run: state.current }, state] as const
+              }
+              const successor =
+                state._tag === "Idle"
+                  ? proposed
+                  : state.successor
+                    ? state.successor.accepted
+                      ? state.successor
+                      : { ...state.successor, accepted: true, work, onInterrupt }
+                    : proposed
+              return [
+                { _tag: "Successor" as const, successor },
+                state._tag === "Idle" ? { _tag: "Active", successor } : { ...state, successor },
+              ] as const
+            }),
         )
         if (result._tag === "Closed") return yield* new Busy()
         if (result._tag === "Busy") return yield* new Busy()
@@ -361,19 +363,13 @@ export const make = <A, E = never>(
       }),
     )
 
-  const finishExclusive = <B, E2>(
-    id: number,
-    done: Deferred.Deferred<B, E2 | Cancelled>,
-    exit: Exit.Exit<B, E2>,
-  ) =>
+  const finishExclusive = <B, E2>(id: number, done: Deferred.Deferred<B, E2 | Cancelled>, exit: Exit.Exit<B, E2>) =>
     SynchronizedRef.modifyEffect(ref, (state) => {
-        if (state._tag !== "Exclusive" || state.operation.id !== id) {
-          return Effect.succeed([Effect.void, state] as const)
-        }
-        return idle.pipe(
-          Effect.as([complete(done, exit), { _tag: "Idle" } as State<A, E>] as const),
-        )
-      }).pipe(Effect.flatten)
+      if (state._tag !== "Exclusive" || state.operation.id !== id) {
+        return Effect.succeed([Effect.void, state] as const)
+      }
+      return idle.pipe(Effect.as([complete(done, exit), { _tag: "Idle" } as State<A, E>] as const))
+    }).pipe(Effect.flatten)
 
   const commit = <B, E2, R>(work: Effect.Effect<B, E2, R>): Effect.Effect<B, E2 | Busy, R> =>
     Effect.uninterruptibleMask((restore) =>
@@ -495,8 +491,10 @@ export const make = <A, E = never>(
           const stopped = yield* Effect.all(result.stops, { concurrency: "unbounded", discard: true }).pipe(Effect.exit)
           yield* Deferred.succeed(result.stop.quiesced, undefined).pipe(Effect.asVoid)
           if (Exit.isFailure(stopped)) {
-            yield* Effect.all(result.stop.cancel, { concurrency: "unbounded", discard: true })
-              .pipe(Effect.andThen(idle), Effect.exit)
+            yield* Effect.all(result.stop.cancel, { concurrency: "unbounded", discard: true }).pipe(
+              Effect.andThen(idle),
+              Effect.exit,
+            )
             yield* SynchronizedRef.modifyEffect(ref, (state) => {
               if (state._tag !== "Stopping" || state.stop.exit !== result.stop.exit) {
                 return Effect.succeed([undefined, state] as const)
@@ -522,9 +520,7 @@ export const make = <A, E = never>(
         return Effect.succeed([undefined, state] as const)
       }
       const nextState: State<A, E> = state.stop.mode === "Cancel" ? { _tag: "Idle" } : { _tag: "Closed" }
-      return Deferred.done(state.stop.exit, exit).pipe(
-        Effect.as([undefined, nextState] as const),
-      )
+      return Deferred.done(state.stop.exit, exit).pipe(Effect.as([undefined, nextState] as const))
     })
 
   const awaitStop = (lease: StopLease) => {
@@ -532,10 +528,10 @@ export const make = <A, E = never>(
     return Deferred.await(lease.stop.exit).pipe(Effect.orDie)
   }
 
-  const successorPending = SynchronizedRef.modify(ref, (state) => [
-    state._tag === "Active" && state.successor !== undefined,
-    state,
-  ] as const)
+  const successorPending = SynchronizedRef.modify(
+    ref,
+    (state) => [state._tag === "Active" && state.successor !== undefined, state] as const,
+  )
 
   return {
     successorPending,

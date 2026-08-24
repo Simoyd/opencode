@@ -166,9 +166,7 @@ function planRequestWithoutSession(
     if (Flag.OPENCODE_AVALONIA_DISABLE_WORKSPACE_ROUTING && (url.searchParams.has("workspace") || envWorkspaceID)) {
       return RequestPlan.InvalidWorkspace()
     }
-    const workspaceID = url.pathname.startsWith("/api/")
-      ? selectedV2WorkspaceID(url)
-      : selectedWorkspaceID(url)
+    const workspaceID = url.pathname.startsWith("/api/") ? selectedV2WorkspaceID(url) : selectedWorkspaceID(url)
     if (workspaceID === InvalidWorkspaceID) return RequestPlan.InvalidWorkspace()
     const workspace = yield* resolveWorkspace(workspaceID, envWorkspaceID)
 
@@ -250,7 +248,9 @@ function routeHttpApiWorkspace<E>(
         () => Effect.succeed({ found: false as const }),
       ),
     )
-    const plan = session.found ? yield* planSessionRequest(request, session.value) : yield* planRequestWithoutSession(request)
+    const plan = session.found
+      ? yield* planSessionRequest(request, session.value)
+      : yield* planRequestWithoutSession(request)
     return yield* routeWorkspace(client, effect, plan)
   })
 }

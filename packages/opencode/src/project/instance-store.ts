@@ -76,11 +76,13 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
     const completeLoad = (directory: string, input: LoadInput, entry: Entry) =>
       Effect.gen(function* () {
         const exit = yield* Effect.exit(boot({ ...input, directory }))
-        yield* locked(Effect.sync(() => {
-          if (cache.get(directory) !== entry) return
-          if (Exit.isFailure(exit)) cache.delete(directory)
-          else entry.context = exit.value
-        }))
+        yield* locked(
+          Effect.sync(() => {
+            if (cache.get(directory) !== entry) return
+            if (Exit.isFailure(exit)) cache.delete(directory)
+            else entry.context = exit.value
+          }),
+        )
         yield* Deferred.done(entry.deferred, exit).pipe(Effect.asVoid)
       })
 
@@ -126,19 +128,17 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
         }),
       )
 
-    const disposeEntry = Effect.fnUntraced(function* (
-      directory: string,
-      entry: Entry,
-      claimed = claimDisposal(entry),
-    ) {
+    const disposeEntry = Effect.fnUntraced(function* (directory: string, entry: Entry, claimed = claimDisposal(entry)) {
       return yield* Effect.uninterruptible(
         Effect.gen(function* () {
           if (!claimed.owner) return yield* awaitDisposal(claimed.completion)
           const bootExit = yield* Deferred.await(entry.deferred).pipe(Effect.exit)
           if (Exit.isFailure(bootExit)) {
-            yield* locked(Effect.sync(() => {
-              if (cache.get(directory) === entry) cache.delete(directory)
-            }))
+            yield* locked(
+              Effect.sync(() => {
+                if (cache.get(directory) === entry) cache.delete(directory)
+              }),
+            )
             yield* Deferred.succeed(claimed.completion, undefined).pipe(Effect.asVoid)
             return
           }
@@ -146,12 +146,14 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
             const ctx = bootExit.value
             yield* disposeContext(ctx)
             yield* emitDisposed({ directory: ctx.directory, project: ctx.project.id })
-            yield* locked(Effect.sync(() => {
-              if (cache.get(directory) !== entry) {
-                throw new Error("Instance disposal lost its owned cache entry")
-              }
-              cache.delete(directory)
-            }))
+            yield* locked(
+              Effect.sync(() => {
+                if (cache.get(directory) !== entry) {
+                  throw new Error("Instance disposal lost its owned cache entry")
+                }
+                cache.delete(directory)
+              }),
+            )
           }).pipe(Effect.exit)
           if (Exit.isFailure(exit)) {
             yield* failStore(exit.cause)
@@ -167,21 +169,23 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
       return Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           while (true) {
-            const admission = yield* locked(Effect.sync(() => {
-              if (lifecycle._tag === "Failed") {
-                return { _tag: "Failure" as const, completion: lifecycle.completion }
-              }
-              if (lifecycle._tag === "Closed") return { _tag: "Closed" as const }
-              if (lifecycle._tag === "Disposing") {
-                return { _tag: "Lifecycle" as const, completion: lifecycle.completion }
-              }
-              const existing = cache.get(directory)
-              if (existing?.disposal) return { _tag: "Disposal" as const, completion: existing.disposal }
-              if (existing) return { _tag: "Existing" as const, entry: existing }
-              const entry: Entry = { deferred: Deferred.makeUnsafe<InstanceContext>() }
-              cache.set(directory, entry)
-              return { _tag: "Boot" as const, entry }
-            }))
+            const admission = yield* locked(
+              Effect.sync(() => {
+                if (lifecycle._tag === "Failed") {
+                  return { _tag: "Failure" as const, completion: lifecycle.completion }
+                }
+                if (lifecycle._tag === "Closed") return { _tag: "Closed" as const }
+                if (lifecycle._tag === "Disposing") {
+                  return { _tag: "Lifecycle" as const, completion: lifecycle.completion }
+                }
+                const existing = cache.get(directory)
+                if (existing?.disposal) return { _tag: "Disposal" as const, completion: existing.disposal }
+                if (existing) return { _tag: "Existing" as const, entry: existing }
+                const entry: Entry = { deferred: Deferred.makeUnsafe<InstanceContext>() }
+                cache.set(directory, entry)
+                return { _tag: "Boot" as const, entry }
+              }),
+            )
             if (admission._tag === "Failure") {
               yield* restore(awaitDisposal(admission.completion))
               return yield* Effect.interrupt
@@ -217,19 +221,21 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
       return Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           while (true) {
-            const admission = yield* locked(Effect.sync(() => {
-              if (lifecycle._tag === "Failed") {
-                return { _tag: "Failure" as const, completion: lifecycle.completion }
-              }
-              if (lifecycle._tag === "Closed") return { _tag: "Closed" as const }
-              if (lifecycle._tag === "Disposing") {
-                return { _tag: "Lifecycle" as const, completion: lifecycle.completion }
-              }
-              const previous = cache.get(directory)
-              return previous
-                ? { _tag: "Entry" as const, entry: previous, claim: claimDisposal(previous) }
-                : { _tag: "Empty" as const }
-            }))
+            const admission = yield* locked(
+              Effect.sync(() => {
+                if (lifecycle._tag === "Failed") {
+                  return { _tag: "Failure" as const, completion: lifecycle.completion }
+                }
+                if (lifecycle._tag === "Closed") return { _tag: "Closed" as const }
+                if (lifecycle._tag === "Disposing") {
+                  return { _tag: "Lifecycle" as const, completion: lifecycle.completion }
+                }
+                const previous = cache.get(directory)
+                return previous
+                  ? { _tag: "Entry" as const, entry: previous, claim: claimDisposal(previous) }
+                  : { _tag: "Empty" as const }
+              }),
+            )
             if (admission._tag === "Failure") {
               yield* restore(awaitDisposal(admission.completion))
               return yield* Effect.interrupt
@@ -249,20 +255,22 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
     }
 
     const dispose = Effect.fn("InstanceStore.dispose")(function* (ctx: InstanceContext) {
-      const decision = yield* locked(Effect.sync(() => {
-        if (lifecycle._tag === "Failed") {
-          return { _tag: "Failure" as const, completion: lifecycle.completion }
-        }
-        if (lifecycle._tag === "Closed") return { _tag: "Stale" as const }
-        const entry = cache.get(ctx.directory)
-        if (!entry) {
-          return lifecycle._tag === "Disposing"
-            ? { _tag: "Lifecycle" as const, completion: lifecycle.completion }
-            : { _tag: "Stale" as const }
-        }
-        if (entry.context !== ctx) return { _tag: "Stale" as const }
-        return { _tag: "Entry" as const, entry, claim: claimDisposal(entry) }
-      }))
+      const decision = yield* locked(
+        Effect.sync(() => {
+          if (lifecycle._tag === "Failed") {
+            return { _tag: "Failure" as const, completion: lifecycle.completion }
+          }
+          if (lifecycle._tag === "Closed") return { _tag: "Stale" as const }
+          const entry = cache.get(ctx.directory)
+          if (!entry) {
+            return lifecycle._tag === "Disposing"
+              ? { _tag: "Lifecycle" as const, completion: lifecycle.completion }
+              : { _tag: "Stale" as const }
+          }
+          if (entry.context !== ctx) return { _tag: "Stale" as const }
+          return { _tag: "Entry" as const, entry, claim: claimDisposal(entry) }
+        }),
+      )
       if (decision._tag === "Failure") return yield* awaitDisposal(decision.completion)
       if (decision._tag === "Lifecycle") return yield* awaitDisposal(decision.completion)
       if (decision._tag === "Stale") return
@@ -271,61 +279,73 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
 
     const disposeDirectory = Effect.fn("InstanceStore.disposeDirectory")(function* (input: string) {
       const directory = FSUtil.resolve(input)
-      const decision = yield* locked(Effect.sync(() => {
-        if (lifecycle._tag === "Failed") {
-          return { _tag: "Failure" as const, completion: lifecycle.completion }
-        }
-        if (lifecycle._tag === "Closed") return { _tag: "Empty" as const }
-        const entry = cache.get(directory)
-        if (entry) return { _tag: "Entry" as const, entry, claim: claimDisposal(entry) }
-        return lifecycle._tag === "Disposing"
-          ? { _tag: "Lifecycle" as const, completion: lifecycle.completion }
-          : { _tag: "Empty" as const }
-      }))
+      const decision = yield* locked(
+        Effect.sync(() => {
+          if (lifecycle._tag === "Failed") {
+            return { _tag: "Failure" as const, completion: lifecycle.completion }
+          }
+          if (lifecycle._tag === "Closed") return { _tag: "Empty" as const }
+          const entry = cache.get(directory)
+          if (entry) return { _tag: "Entry" as const, entry, claim: claimDisposal(entry) }
+          return lifecycle._tag === "Disposing"
+            ? { _tag: "Lifecycle" as const, completion: lifecycle.completion }
+            : { _tag: "Empty" as const }
+        }),
+      )
       if (decision._tag === "Failure") return yield* awaitDisposal(decision.completion)
       if (decision._tag === "Lifecycle") return yield* awaitDisposal(decision.completion)
       if (decision._tag === "Entry") yield* disposeEntry(directory, decision.entry, decision.claim)
     })
 
     const disposeAllWith = Effect.fn("InstanceStore.disposeAll")(function* (close: boolean) {
-      return yield* Effect.uninterruptible(Effect.gen(function* () {
-      const admission = yield* locked(Effect.sync(() => {
-        if (lifecycle._tag === "Failed") {
-          return { _tag: "Failed" as const, completion: lifecycle.completion }
-        }
-        if (lifecycle._tag === "Disposing") {
-          return { _tag: "Joined" as const, completion: lifecycle.completion }
-        }
-        if (lifecycle._tag === "Closed") return { _tag: "Closed" as const }
-        const completion = Deferred.makeUnsafe<void, unknown>()
-        lifecycle = { _tag: "Disposing", completion }
-        const entries = [...cache.entries()].toSorted(([left], [right]) => left.localeCompare(right))
-        const claims = entries.map(([, entry]) => claimDisposal(entry))
-        return { _tag: "Owner" as const, completion, entries, claims }
-      }))
-      if (admission._tag === "Failed") return yield* awaitDisposal(admission.completion)
-      if (admission._tag === "Joined") return yield* awaitDisposal(admission.completion)
-      if (admission._tag === "Closed") return
+      return yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          const admission = yield* locked(
+            Effect.sync(() => {
+              if (lifecycle._tag === "Failed") {
+                return { _tag: "Failed" as const, completion: lifecycle.completion }
+              }
+              if (lifecycle._tag === "Disposing") {
+                return { _tag: "Joined" as const, completion: lifecycle.completion }
+              }
+              if (lifecycle._tag === "Closed") return { _tag: "Closed" as const }
+              const completion = Deferred.makeUnsafe<void, unknown>()
+              lifecycle = { _tag: "Disposing", completion }
+              const entries = [...cache.entries()].toSorted(([left], [right]) => left.localeCompare(right))
+              const claims = entries.map(([, entry]) => claimDisposal(entry))
+              return { _tag: "Owner" as const, completion, entries, claims }
+            }),
+          )
+          if (admission._tag === "Failed") return yield* awaitDisposal(admission.completion)
+          if (admission._tag === "Joined") return yield* awaitDisposal(admission.completion)
+          if (admission._tag === "Closed") return
 
-      yield* Effect.logInfo("disposing all instances")
-      const exits = yield* Effect.forEach(
-        admission.entries,
-        (item, index) =>
-          Effect.gen(function* () {
-            yield* disposeEntry(item[0], item[1], admission.claims[index])
-          }).pipe(Effect.exit),
-        { concurrency: 1 },
+          yield* Effect.logInfo("disposing all instances")
+          const exits = yield* Effect.forEach(
+            admission.entries,
+            (item, index) =>
+              Effect.gen(function* () {
+                yield* disposeEntry(item[0], item[1], admission.claims[index])
+              }).pipe(Effect.exit),
+            { concurrency: 1 },
+          )
+          const failure = exits.find(Exit.isFailure)
+          const exit = failure ? Exit.failCause(failure.cause) : Exit.void
+          yield* locked(
+            Effect.gen(function* () {
+              yield* Deferred.done(admission.completion, exit).pipe(Effect.asVoid)
+              if (
+                Exit.isSuccess(exit) &&
+                lifecycle._tag === "Disposing" &&
+                lifecycle.completion === admission.completion
+              ) {
+                lifecycle = close ? { _tag: "Closed" } : { _tag: "Open" }
+              }
+            }),
+          )
+          return yield* awaitDisposal(admission.completion)
+        }),
       )
-      const failure = exits.find(Exit.isFailure)
-      const exit = failure ? Exit.failCause(failure.cause) : Exit.void
-      yield* locked(Effect.gen(function* () {
-        yield* Deferred.done(admission.completion, exit).pipe(Effect.asVoid)
-        if (Exit.isSuccess(exit) && lifecycle._tag === "Disposing" && lifecycle.completion === admission.completion) {
-          lifecycle = close ? { _tag: "Closed" } : { _tag: "Open" }
-        }
-      }))
-      return yield* awaitDisposal(admission.completion)
-      }))
     })
 
     const disposeAll = () => disposeAllWith(false)

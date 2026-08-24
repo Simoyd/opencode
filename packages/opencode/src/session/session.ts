@@ -496,538 +496,535 @@ export type Patch = Omit<Partial<Info>, "time" | "share" | "summary" | "revert" 
   permission?: Info["permission"] | null
 }
 
-const layer: Layer.Layer<
-  Service,
-  never,
-  RuntimeFlags.Service | Database.Service | EventV2Bridge.Service
-> = Layer.effect(
-  Service,
-  Effect.gen(function* () {
-    const { db } = yield* Database.Service
-    const database = yield* Database.Service
-    const events = yield* EventV2Bridge.Service
-    const flags = yield* RuntimeFlags.Service
-    const prepareNext = Effect.fn("Session.prepare")(function* (input: {
-      id?: SessionID
-      title?: string
-      agent?: string
-      model?: Schema.Schema.Type<typeof Model>
-      parentID?: SessionID
-      workspaceID?: WorkspaceV2.ID
-      directory: string
-      path?: string
-      metadata?: typeof Metadata.Type
-      permission?: PermissionV1.Ruleset
-    }) {
-      const ctx = yield* InstanceState.context
-      const result: Info = {
-            id: SessionID.descending(input.id),
-            slug: Slug.create(),
-            version: InstallationVersion,
-            projectID: ctx.project.id,
-            directory: input.directory,
-            path: input.path,
-            workspaceID: input.workspaceID,
-            parentID: input.parentID,
-            title: input.title ?? (input.parentID ? childTitlePrefix : parentTitlePrefix) + new Date().toISOString(),
-            agent: input.agent,
-            model: input.model,
-            metadata: input.metadata,
-            permission: input.permission ? [...input.permission] : undefined,
-            cost: 0,
-            tokens: EmptyTokens,
-            time: {
-              created: Date.now(),
-              updated: Date.now(),
-            },
-      }
-      return result
-    })
-
-    const createNext = Effect.fn("Session.create")(function* (input: Parameters<typeof prepareNext>[0]) {
-      const result = yield* prepareNext(input)
-      return yield* createPrepared(result)
-    })
-
-    const createPrepared = Effect.fn("Session.createPrepared")(function* (result: Info) {
-      yield* Effect.logInfo("created", result)
-      yield* events.publish(SessionV1.Event.Created, { sessionID: result.id, info: result })
-      return result
-    })
-
-    const get = Effect.fn("Session.get")(function* (id: SessionID) {
-      const row = yield* db.select().from(SessionTable).where(eq(SessionTable.id, id)).get().pipe(Effect.orDie)
-      if (!row) return yield* Effect.fail(new NotFoundError({ message: `Session not found: ${id}` }))
-      return fromRow(row)
-    })
-
-    const list = Effect.fn("Session.list")(function* (input?: ListInput) {
-      const ctx = yield* InstanceState.context
-      return yield* listByProject(db, {
-        projectID: ctx.project.id,
-        experimentalWorkspaces: flags.experimentalWorkspaces,
-        ...input,
+const layer: Layer.Layer<Service, never, RuntimeFlags.Service | Database.Service | EventV2Bridge.Service> =
+  Layer.effect(
+    Service,
+    Effect.gen(function* () {
+      const { db } = yield* Database.Service
+      const database = yield* Database.Service
+      const events = yield* EventV2Bridge.Service
+      const flags = yield* RuntimeFlags.Service
+      const prepareNext = Effect.fn("Session.prepare")(function* (input: {
+        id?: SessionID
+        title?: string
+        agent?: string
+        model?: Schema.Schema.Type<typeof Model>
+        parentID?: SessionID
+        workspaceID?: WorkspaceV2.ID
+        directory: string
+        path?: string
+        metadata?: typeof Metadata.Type
+        permission?: PermissionV1.Ruleset
+      }) {
+        const ctx = yield* InstanceState.context
+        const result: Info = {
+          id: SessionID.descending(input.id),
+          slug: Slug.create(),
+          version: InstallationVersion,
+          projectID: ctx.project.id,
+          directory: input.directory,
+          path: input.path,
+          workspaceID: input.workspaceID,
+          parentID: input.parentID,
+          title: input.title ?? (input.parentID ? childTitlePrefix : parentTitlePrefix) + new Date().toISOString(),
+          agent: input.agent,
+          model: input.model,
+          metadata: input.metadata,
+          permission: input.permission ? [...input.permission] : undefined,
+          cost: 0,
+          tokens: EmptyTokens,
+          time: {
+            created: Date.now(),
+            updated: Date.now(),
+          },
+        }
+        return result
       })
-    })
 
-    const listGlobal = Effect.fn("Session.listGlobal")(function* (input?: GlobalListInput) {
-      const conditions: SQL[] = []
-      if (input?.directory) conditions.push(eq(SessionTable.directory, input.directory))
-      if (input?.roots) conditions.push(isNull(SessionTable.parent_id))
-      if (input?.start) conditions.push(gte(SessionTable.time_updated, input.start))
-      if (input?.cursor) conditions.push(lt(SessionTable.time_updated, input.cursor))
-      if (input?.search) conditions.push(like(SessionTable.title, `%${input.search}%`))
-      if (!input?.archived) conditions.push(isNull(SessionTable.time_archived))
+      const createNext = Effect.fn("Session.create")(function* (input: Parameters<typeof prepareNext>[0]) {
+        const result = yield* prepareNext(input)
+        return yield* createPrepared(result)
+      })
 
-      const query =
-        conditions.length > 0
-          ? db
-              .select()
-              .from(SessionTable)
-              .where(and(...conditions))
-          : db.select().from(SessionTable)
-      const rows = yield* query
-        .orderBy(desc(SessionTable.time_updated), desc(SessionTable.id))
-        .limit(input?.limit ?? 100)
-        .all()
-        .pipe(Effect.orDie)
-      const ids = [...new Set(rows.map((row) => row.project_id))]
-      const projects = new Map<string, ProjectInfo>()
-      if (ids.length > 0) {
-        const items = yield* db
-          .select({ id: ProjectTable.id, name: ProjectTable.name, worktree: ProjectTable.worktree })
-          .from(ProjectTable)
-          .where(inArray(ProjectTable.id, ids))
+      const createPrepared = Effect.fn("Session.createPrepared")(function* (result: Info) {
+        yield* Effect.logInfo("created", result)
+        yield* events.publish(SessionV1.Event.Created, { sessionID: result.id, info: result })
+        return result
+      })
+
+      const get = Effect.fn("Session.get")(function* (id: SessionID) {
+        const row = yield* db.select().from(SessionTable).where(eq(SessionTable.id, id)).get().pipe(Effect.orDie)
+        if (!row) return yield* Effect.fail(new NotFoundError({ message: `Session not found: ${id}` }))
+        return fromRow(row)
+      })
+
+      const list = Effect.fn("Session.list")(function* (input?: ListInput) {
+        const ctx = yield* InstanceState.context
+        return yield* listByProject(db, {
+          projectID: ctx.project.id,
+          experimentalWorkspaces: flags.experimentalWorkspaces,
+          ...input,
+        })
+      })
+
+      const listGlobal = Effect.fn("Session.listGlobal")(function* (input?: GlobalListInput) {
+        const conditions: SQL[] = []
+        if (input?.directory) conditions.push(eq(SessionTable.directory, input.directory))
+        if (input?.roots) conditions.push(isNull(SessionTable.parent_id))
+        if (input?.start) conditions.push(gte(SessionTable.time_updated, input.start))
+        if (input?.cursor) conditions.push(lt(SessionTable.time_updated, input.cursor))
+        if (input?.search) conditions.push(like(SessionTable.title, `%${input.search}%`))
+        if (!input?.archived) conditions.push(isNull(SessionTable.time_archived))
+
+        const query =
+          conditions.length > 0
+            ? db
+                .select()
+                .from(SessionTable)
+                .where(and(...conditions))
+            : db.select().from(SessionTable)
+        const rows = yield* query
+          .orderBy(desc(SessionTable.time_updated), desc(SessionTable.id))
+          .limit(input?.limit ?? 100)
           .all()
           .pipe(Effect.orDie)
-        for (const item of items) {
-          projects.set(item.id, {
-            id: item.id,
-            name: item.name ?? undefined,
-            worktree: item.worktree,
+        const ids = [...new Set(rows.map((row) => row.project_id))]
+        const projects = new Map<string, ProjectInfo>()
+        if (ids.length > 0) {
+          const items = yield* db
+            .select({ id: ProjectTable.id, name: ProjectTable.name, worktree: ProjectTable.worktree })
+            .from(ProjectTable)
+            .where(inArray(ProjectTable.id, ids))
+            .all()
+            .pipe(Effect.orDie)
+          for (const item of items) {
+            projects.set(item.id, {
+              id: item.id,
+              name: item.name ?? undefined,
+              worktree: item.worktree,
+            })
+          }
+        }
+        return rows.map((row) => ({ ...fromRow(row), project: projects.get(row.project_id) ?? null }))
+      })
+
+      const children = Effect.fn("Session.children")(function* (parentID: SessionID) {
+        const rows = yield* db
+          .select()
+          .from(SessionTable)
+          .where(and(eq(SessionTable.parent_id, parentID)))
+          .all()
+          .pipe(Effect.orDie)
+        return rows.map(fromRow)
+      })
+
+      const removeLeaf: Interface["removeLeaf"] = Effect.fnUntraced(function* (sessionID: SessionID) {
+        const session = yield* get(sessionID)
+        yield* events.publish(SessionV1.Event.Deleted, { sessionID, info: session })
+        yield* events.remove(sessionID)
+      })
+
+      const updateMessage = <T extends SessionV1.Info>(msg: T): Effect.Effect<T> =>
+        Effect.gen(function* () {
+          yield* events.publish(SessionV1.Event.MessageUpdated, { sessionID: msg.sessionID, info: msg })
+          return msg
+        }).pipe(Effect.withSpan("Session.updateMessage"))
+
+      const updatePart = <T extends SessionV1.Part>(part: T): Effect.Effect<T> =>
+        Effect.gen(function* () {
+          yield* events.publish(SessionV1.Event.PartUpdated, {
+            sessionID: part.sessionID,
+            part: structuredClone(part),
+            time: Date.now(),
           })
-        }
-      }
-      return rows.map((row) => ({ ...fromRow(row), project: projects.get(row.project_id) ?? null }))
-    })
+          return part
+        }).pipe(Effect.withSpan("Session.updatePart"))
 
-    const children = Effect.fn("Session.children")(function* (parentID: SessionID) {
-      const rows = yield* db
-        .select()
-        .from(SessionTable)
-        .where(and(eq(SessionTable.parent_id, parentID)))
-        .all()
-        .pipe(Effect.orDie)
-      return rows.map(fromRow)
-    })
+      const getPart: Interface["getPart"] = Effect.fn("Session.getPart")(function* (input) {
+        const row = yield* db
+          .select()
+          .from(PartTable)
+          .where(
+            and(
+              eq(PartTable.session_id, input.sessionID),
+              eq(PartTable.message_id, input.messageID),
+              eq(PartTable.id, input.partID),
+            ),
+          )
+          .get()
+          .pipe(Effect.orDie)
+        if (!row) return
+        return {
+          ...row.data,
+          id: row.id,
+          sessionID: row.session_id,
+          messageID: row.message_id,
+        } as SessionV1.Part
+      })
 
-    const removeLeaf: Interface["removeLeaf"] = Effect.fnUntraced(function* (sessionID: SessionID) {
-      const session = yield* get(sessionID)
-      yield* events.publish(SessionV1.Event.Deleted, { sessionID, info: session })
-      yield* events.remove(sessionID)
-    })
-
-    const updateMessage = <T extends SessionV1.Info>(msg: T): Effect.Effect<T> =>
-      Effect.gen(function* () {
-        yield* events.publish(SessionV1.Event.MessageUpdated, { sessionID: msg.sessionID, info: msg })
-        return msg
-      }).pipe(Effect.withSpan("Session.updateMessage"))
-
-    const updatePart = <T extends SessionV1.Part>(part: T): Effect.Effect<T> =>
-      Effect.gen(function* () {
-        yield* events.publish(SessionV1.Event.PartUpdated, {
-          sessionID: part.sessionID,
-          part: structuredClone(part),
-          time: Date.now(),
+      const create = Effect.fn("Session.create")(function* (input?: {
+        parentID?: SessionID
+        title?: string
+        agent?: string
+        model?: Schema.Schema.Type<typeof Model>
+        metadata?: typeof Metadata.Type
+        permission?: PermissionV1.Ruleset
+        workspaceID?: WorkspaceV2.ID
+      }) {
+        const ctx = yield* InstanceState.context
+        const workspace = yield* InstanceState.workspaceID
+        return yield* createNext({
+          parentID: input?.parentID,
+          directory: ctx.directory,
+          path: sessionPath(ctx.worktree, ctx.directory),
+          title: input?.title,
+          agent: input?.agent,
+          model: input?.model,
+          metadata: input?.metadata,
+          permission: input?.permission,
+          workspaceID: input?.workspaceID ?? workspace,
         })
-        return part
-      }).pipe(Effect.withSpan("Session.updatePart"))
+      })
 
-    const getPart: Interface["getPart"] = Effect.fn("Session.getPart")(function* (input) {
-      const row = yield* db
-        .select()
-        .from(PartTable)
-        .where(
-          and(
-            eq(PartTable.session_id, input.sessionID),
-            eq(PartTable.message_id, input.messageID),
-            eq(PartTable.id, input.partID),
+      const prepare = Effect.fn("Session.prepare")(function* (input?: {
+        parentID?: SessionID
+        title?: string
+        agent?: string
+        model?: Schema.Schema.Type<typeof Model>
+        metadata?: typeof Metadata.Type
+        permission?: PermissionV1.Ruleset
+        workspaceID?: WorkspaceV2.ID
+      }) {
+        const ctx = yield* InstanceState.context
+        const workspace = yield* InstanceState.workspaceID
+        return yield* prepareNext({
+          parentID: input?.parentID,
+          directory: ctx.directory,
+          path: sessionPath(ctx.worktree, ctx.directory),
+          title: input?.title,
+          agent: input?.agent,
+          model: input?.model,
+          metadata: input?.metadata,
+          permission: input?.permission,
+          workspaceID: input?.workspaceID ?? workspace,
+        })
+      })
+
+      const prepareFork = Effect.fn("Session.prepareFork")(function* (input: ForkInput) {
+        const ctx = yield* InstanceState.context
+        const original = yield* get(input.sessionID)
+        const title = getForkedTitle(original.title)
+        const msgs = yield* messages({ sessionID: input.sessionID })
+        const cutoffIndex = input.messageID ? msgs.findIndex((msg) => msg.info.id === input.messageID) : msgs.length
+        if (cutoffIndex < 0) return yield* new NotFoundError({ message: `Message not found: ${input.messageID}` })
+        const info = yield* prepareNext({
+          directory: ctx.directory,
+          path: sessionPath(ctx.worktree, ctx.directory),
+          workspaceID: original.workspaceID,
+          title,
+          metadata: structuredClone(original.metadata),
+        })
+        return { info, messages: msgs.slice(0, cutoffIndex) }
+      })
+
+      const forkPrepared = Effect.fn("Session.forkPrepared")(function* (input: PreparedFork) {
+        const session = yield* createPrepared(input.info)
+        const copied = input.messages
+        const idMap = new Map<string, MessageID>(copied.map((msg) => [msg.info.id, MessageID.ascending()]))
+        const partIDMap = new Map<string, PartID>(
+          copied.flatMap((msg) => msg.parts.map((part) => [part.id, PartID.ascending()] as const)),
+        )
+        const attachmentIDMap = new Map<SessionV1.FilePart, PartID>(
+          copied.flatMap((msg) =>
+            msg.parts.flatMap((part) =>
+              part.type === "tool" && part.state.status === "completed"
+                ? (part.state.attachments ?? []).map((attachment) => [attachment, PartID.ascending()] as const)
+                : [],
+            ),
           ),
         )
-        .get()
-        .pipe(Effect.orDie)
-      if (!row) return
-      return {
-        ...row.data,
-        id: row.id,
-        sessionID: row.session_id,
-        messageID: row.message_id,
-      } as SessionV1.Part
-    })
-
-    const create = Effect.fn("Session.create")(function* (input?: {
-      parentID?: SessionID
-      title?: string
-      agent?: string
-      model?: Schema.Schema.Type<typeof Model>
-      metadata?: typeof Metadata.Type
-      permission?: PermissionV1.Ruleset
-      workspaceID?: WorkspaceV2.ID
-    }) {
-      const ctx = yield* InstanceState.context
-      const workspace = yield* InstanceState.workspaceID
-      return yield* createNext({
-        parentID: input?.parentID,
-        directory: ctx.directory,
-        path: sessionPath(ctx.worktree, ctx.directory),
-        title: input?.title,
-        agent: input?.agent,
-        model: input?.model,
-        metadata: input?.metadata,
-        permission: input?.permission,
-        workspaceID: input?.workspaceID ?? workspace,
-      })
-    })
-
-    const prepare = Effect.fn("Session.prepare")(function* (input?: {
-      parentID?: SessionID
-      title?: string
-      agent?: string
-      model?: Schema.Schema.Type<typeof Model>
-      metadata?: typeof Metadata.Type
-      permission?: PermissionV1.Ruleset
-      workspaceID?: WorkspaceV2.ID
-    }) {
-      const ctx = yield* InstanceState.context
-      const workspace = yield* InstanceState.workspaceID
-      return yield* prepareNext({
-        parentID: input?.parentID,
-        directory: ctx.directory,
-        path: sessionPath(ctx.worktree, ctx.directory),
-        title: input?.title,
-        agent: input?.agent,
-        model: input?.model,
-        metadata: input?.metadata,
-        permission: input?.permission,
-        workspaceID: input?.workspaceID ?? workspace,
-      })
-    })
-
-    const prepareFork = Effect.fn("Session.prepareFork")(function* (input: ForkInput) {
-      const ctx = yield* InstanceState.context
-      const original = yield* get(input.sessionID)
-      const title = getForkedTitle(original.title)
-      const msgs = yield* messages({ sessionID: input.sessionID })
-      const cutoffIndex = input.messageID ? msgs.findIndex((msg) => msg.info.id === input.messageID) : msgs.length
-      if (cutoffIndex < 0) return yield* new NotFoundError({ message: `Message not found: ${input.messageID}` })
-      const info = yield* prepareNext({
-        directory: ctx.directory,
-        path: sessionPath(ctx.worktree, ctx.directory),
-        workspaceID: original.workspaceID,
-        title,
-        metadata: structuredClone(original.metadata),
-      })
-      return { info, messages: msgs.slice(0, cutoffIndex) }
-    })
-
-    const forkPrepared = Effect.fn("Session.forkPrepared")(function* (input: PreparedFork) {
-      const session = yield* createPrepared(input.info)
-      const copied = input.messages
-      const idMap = new Map<string, MessageID>(copied.map((msg) => [msg.info.id, MessageID.ascending()]))
-      const partIDMap = new Map<string, PartID>(
-        copied.flatMap((msg) => msg.parts.map((part) => [part.id, PartID.ascending()] as const)),
-      )
-      const attachmentIDMap = new Map<SessionV1.FilePart, PartID>(
-        copied.flatMap((msg) =>
-          msg.parts.flatMap((part) =>
-            part.type === "tool" && part.state.status === "completed"
-              ? (part.state.attachments ?? []).map((attachment) => [attachment, PartID.ascending()] as const)
-              : [],
-          ),
-        ),
-      )
-      const remapMessageID = (id: MessageID) => {
-        const mapped = idMap.get(id)
-        if (!mapped) throw new Error(`Forked continuity references a message outside the copied range: ${id}`)
-        return mapped
-      }
-      const remapPartID = (id: PartID) => {
-        const mapped = partIDMap.get(id)
-        if (!mapped) throw new Error(`Forked continuity references a part outside the copied range: ${id}`)
-        return mapped
-      }
-      const remapProvenance = (provenance: SessionV1.ContinuityProvenance): SessionV1.ContinuityProvenance => {
-        switch (provenance.type) {
-          case "compaction-replay":
-            return {
-              ...provenance,
-              ownerMessageID: remapMessageID(provenance.ownerMessageID),
-              sourceMessageID: remapMessageID(provenance.sourceMessageID),
-            }
-          case "compaction-continuation":
-            return { ...provenance, ownerMessageID: remapMessageID(provenance.ownerMessageID) }
-          case "subtask-output":
-            return {
-              ...provenance,
-              ownerMessageID: remapMessageID(provenance.ownerMessageID),
-              taskPartID: remapPartID(provenance.taskPartID),
-            }
-          case "subtask-continuation":
-            return {
-              ...provenance,
-              ownerMessageID: remapMessageID(provenance.ownerMessageID),
-              taskPartID: remapPartID(provenance.taskPartID),
-              sourceMessageID: remapMessageID(provenance.sourceMessageID),
+        const remapMessageID = (id: MessageID) => {
+          const mapped = idMap.get(id)
+          if (!mapped) throw new Error(`Forked continuity references a message outside the copied range: ${id}`)
+          return mapped
+        }
+        const remapPartID = (id: PartID) => {
+          const mapped = partIDMap.get(id)
+          if (!mapped) throw new Error(`Forked continuity references a part outside the copied range: ${id}`)
+          return mapped
+        }
+        const remapProvenance = (provenance: SessionV1.ContinuityProvenance): SessionV1.ContinuityProvenance => {
+          switch (provenance.type) {
+            case "compaction-replay":
+              return {
+                ...provenance,
+                ownerMessageID: remapMessageID(provenance.ownerMessageID),
+                sourceMessageID: remapMessageID(provenance.sourceMessageID),
+              }
+            case "compaction-continuation":
+              return { ...provenance, ownerMessageID: remapMessageID(provenance.ownerMessageID) }
+            case "subtask-output":
+              return {
+                ...provenance,
+                ownerMessageID: remapMessageID(provenance.ownerMessageID),
+                taskPartID: remapPartID(provenance.taskPartID),
+              }
+            case "subtask-continuation":
+              return {
+                ...provenance,
+                ownerMessageID: remapMessageID(provenance.ownerMessageID),
+                taskPartID: remapPartID(provenance.taskPartID),
+                sourceMessageID: remapMessageID(provenance.sourceMessageID),
+              }
           }
         }
-      }
 
-      for (const msg of copied) {
-        const newID = remapMessageID(msg.info.id)
-        const parentID = msg.info.role === "assistant" ? remapMessageID(msg.info.parentID) : undefined
-        const cloned = yield* updateMessage({
-          ...msg.info,
-          sessionID: session.id,
-          id: newID,
-          ...(parentID && { parentID }),
-        })
-
-        for (const part of msg.parts) {
-          const p: SessionV1.Part = {
-            ...part,
-            id: remapPartID(part.id),
-            messageID: cloned.id,
+        for (const msg of copied) {
+          const newID = remapMessageID(msg.info.id)
+          const parentID = msg.info.role === "assistant" ? remapMessageID(msg.info.parentID) : undefined
+          const cloned = yield* updateMessage({
+            ...msg.info,
             sessionID: session.id,
-          }
-          if (p.type === "compaction" && p.tail_start_id) {
-            p.tail_start_id = remapMessageID(p.tail_start_id)
-          }
-          if ((p.type === "text" || p.type === "tool") && p.serverProvenance) {
-            p.serverProvenance = remapProvenance(p.serverProvenance)
-          }
-          if (p.type === "tool" && p.state.status === "completed" && p.state.attachments) {
-            p.state = {
-              ...p.state,
-              attachments: p.state.attachments.map((attachment) => ({
-                ...attachment,
-                id: attachmentIDMap.get(attachment)!,
-                sessionID: session.id,
-                messageID: cloned.id,
-              })),
+            id: newID,
+            ...(parentID && { parentID }),
+          })
+
+          for (const part of msg.parts) {
+            const p: SessionV1.Part = {
+              ...part,
+              id: remapPartID(part.id),
+              messageID: cloned.id,
+              sessionID: session.id,
             }
+            if (p.type === "compaction" && p.tail_start_id) {
+              p.tail_start_id = remapMessageID(p.tail_start_id)
+            }
+            if ((p.type === "text" || p.type === "tool") && p.serverProvenance) {
+              p.serverProvenance = remapProvenance(p.serverProvenance)
+            }
+            if (p.type === "tool" && p.state.status === "completed" && p.state.attachments) {
+              p.state = {
+                ...p.state,
+                attachments: p.state.attachments.map((attachment) => ({
+                  ...attachment,
+                  id: attachmentIDMap.get(attachment)!,
+                  sessionID: session.id,
+                  messageID: cloned.id,
+                })),
+              }
+            }
+            yield* updatePart(p)
           }
-          yield* updatePart(p)
         }
-      }
-      return session
-    })
-
-    const patch = (sessionID: SessionID, info: Patch) =>
-      Effect.gen(function* () {
-        const current = yield* get(sessionID)
-        const next = {
-          ...current,
-          ...info,
-          time: info.time ? { ...current.time, ...info.time } : current.time,
-          share: info.share === null ? undefined : info.share ? { ...current.share, ...info.share } : current.share,
-          summary: info.summary === null ? undefined : (info.summary ?? current.summary),
-          revert: info.revert === null ? undefined : (info.revert ?? current.revert),
-          permission: info.permission === null ? undefined : (info.permission ?? current.permission),
-        } as Info
-        yield* events.publish(SessionV1.Event.Updated, { sessionID, info: next })
+        return session
       })
 
-    const touch = Effect.fn("Session.touch")(function* (sessionID: SessionID) {
-      yield* patch(sessionID, { time: { updated: Date.now() } }).pipe(Effect.orDie)
-    })
+      const patch = (sessionID: SessionID, info: Patch) =>
+        Effect.gen(function* () {
+          const current = yield* get(sessionID)
+          const next = {
+            ...current,
+            ...info,
+            time: info.time ? { ...current.time, ...info.time } : current.time,
+            share: info.share === null ? undefined : info.share ? { ...current.share, ...info.share } : current.share,
+            summary: info.summary === null ? undefined : (info.summary ?? current.summary),
+            revert: info.revert === null ? undefined : (info.revert ?? current.revert),
+            permission: info.permission === null ? undefined : (info.permission ?? current.permission),
+          } as Info
+          yield* events.publish(SessionV1.Event.Updated, { sessionID, info: next })
+        })
 
-    const setTitle = Effect.fn("Session.setTitle")(function* (input: { sessionID: SessionID; title: string }) {
-      yield* patch(input.sessionID, { title: input.title }).pipe(Effect.orDie)
-    })
+      const touch = Effect.fn("Session.touch")(function* (sessionID: SessionID) {
+        yield* patch(sessionID, { time: { updated: Date.now() } }).pipe(Effect.orDie)
+      })
 
-    const setArchived = Effect.fn("Session.setArchived")(function* (input: { sessionID: SessionID; time?: number }) {
-      yield* patch(input.sessionID, { time: { archived: input.time } }).pipe(Effect.orDie)
-    })
+      const setTitle = Effect.fn("Session.setTitle")(function* (input: { sessionID: SessionID; title: string }) {
+        yield* patch(input.sessionID, { title: input.title }).pipe(Effect.orDie)
+      })
 
-    const setMetadata = Effect.fn("Session.setMetadata")(function* (input: typeof SetMetadataInput.Type) {
-      yield* patch(input.sessionID, { metadata: input.metadata, time: { updated: Date.now() } }).pipe(Effect.orDie)
-    })
+      const setArchived = Effect.fn("Session.setArchived")(function* (input: { sessionID: SessionID; time?: number }) {
+        yield* patch(input.sessionID, { time: { archived: input.time } }).pipe(Effect.orDie)
+      })
 
-    const setAgentModel = Effect.fn("Session.setAgentModel")(function* (input: {
-      sessionID: SessionID
-      agent: string
-      model: NonNullable<Info["model"]>
-      time: number
-    }) {
-      yield* patch(input.sessionID, {
-        agent: input.agent,
-        model: input.model,
-        time: { updated: input.time },
-      }).pipe(Effect.orDie)
-    })
+      const setMetadata = Effect.fn("Session.setMetadata")(function* (input: typeof SetMetadataInput.Type) {
+        yield* patch(input.sessionID, { metadata: input.metadata, time: { updated: Date.now() } }).pipe(Effect.orDie)
+      })
 
-    const setPermission = Effect.fn("Session.setPermission")(function* (input: {
-      sessionID: SessionID
-      permission: PermissionV1.Ruleset
-    }) {
-      yield* patch(input.sessionID, { permission: [...input.permission], time: { updated: Date.now() } }).pipe(
-        Effect.orDie,
-      )
-    })
+      const setAgentModel = Effect.fn("Session.setAgentModel")(function* (input: {
+        sessionID: SessionID
+        agent: string
+        model: NonNullable<Info["model"]>
+        time: number
+      }) {
+        yield* patch(input.sessionID, {
+          agent: input.agent,
+          model: input.model,
+          time: { updated: input.time },
+        }).pipe(Effect.orDie)
+      })
 
-    const setRevert = Effect.fn("Session.setRevert")(function* (input: {
-      sessionID: SessionID
-      revert: Info["revert"]
-      summary: Info["summary"]
-    }) {
-      yield* patch(input.sessionID, {
-        summary: input.summary,
-        time: { updated: Date.now() },
-        revert: input.revert,
-      }).pipe(Effect.orDie)
-    })
-
-    const clearRevert = Effect.fn("Session.clearRevert")(function* (sessionID: SessionID) {
-      yield* patch(sessionID, { time: { updated: Date.now() }, revert: null }).pipe(Effect.orDie)
-    })
-
-    const setSummary = Effect.fn("Session.setSummary")(function* (input: {
-      sessionID: SessionID
-      summary: Info["summary"]
-    }) {
-      yield* patch(input.sessionID, { time: { updated: Date.now() }, summary: input.summary }).pipe(Effect.orDie)
-    })
-
-    const setShare = Effect.fn("Session.setShare")(function* (input: { sessionID: SessionID; share: Info["share"] }) {
-      yield* patch(input.sessionID, { share: input.share ?? null, time: { updated: Date.now() } }).pipe(Effect.orDie)
-    })
-
-    const setWorkspace = Effect.fn("Session.setWorkspace")(function* (input: {
-      sessionID: SessionID
-      workspaceID: Info["workspaceID"]
-    }) {
-      yield* patch(input.sessionID, { workspaceID: input.workspaceID, time: { updated: Date.now() } }).pipe(
-        Effect.orDie,
-      )
-    })
-
-    const diff = Effect.fn("Session.diff")(function* (sessionID: SessionID) {
-      void sessionID
-      return [] as Snapshot.FileDiff[]
-    })
-
-    const messages: Interface["messages"] = Effect.fn("Session.messages")(function* (input) {
-      if (input.limit) {
-        return (yield* MessageV2.page({ sessionID: input.sessionID, limit: input.limit }).pipe(
-          Effect.provideService(Database.Service, database),
-        )).items
-      }
-
-      const size = 50
-      const result = [] as SessionV1.WithParts[]
-      let before: string | undefined
-      while (true) {
-        const page = yield* MessageV2.page({ sessionID: input.sessionID, limit: size, before }).pipe(
-          Effect.provideService(Database.Service, database),
+      const setPermission = Effect.fn("Session.setPermission")(function* (input: {
+        sessionID: SessionID
+        permission: PermissionV1.Ruleset
+      }) {
+        yield* patch(input.sessionID, { permission: [...input.permission], time: { updated: Date.now() } }).pipe(
+          Effect.orDie,
         )
-        if (page.items.length === 0) break
-        for (let i = page.items.length - 1; i >= 0; i--) {
-          const item = page.items[i]
-          if (item) result.push(item)
-        }
-        if (!page.more || !page.cursor) break
-        before = page.cursor
-      }
-      return result.reverse()
-    })
-
-    const removeMessage = Effect.fn("Session.removeMessage")(function* (input: {
-      sessionID: SessionID
-      messageID: MessageID
-    }) {
-      yield* events.publish(SessionV1.Event.MessageRemoved, {
-        sessionID: input.sessionID,
-        messageID: input.messageID,
       })
-      return input.messageID
-    })
 
-    const removePart = Effect.fn("Session.removePart")(function* (input: {
-      sessionID: SessionID
-      messageID: MessageID
-      partID: PartID
-    }) {
-      yield* events.publish(SessionV1.Event.PartRemoved, {
-        sessionID: input.sessionID,
-        messageID: input.messageID,
-        partID: input.partID,
+      const setRevert = Effect.fn("Session.setRevert")(function* (input: {
+        sessionID: SessionID
+        revert: Info["revert"]
+        summary: Info["summary"]
+      }) {
+        yield* patch(input.sessionID, {
+          summary: input.summary,
+          time: { updated: Date.now() },
+          revert: input.revert,
+        }).pipe(Effect.orDie)
       })
-      return input.partID
-    })
 
-    const updatePartDelta = Effect.fnUntraced(function* (input: {
-      sessionID: SessionID
-      messageID: MessageID
-      partID: PartID
-      field: string
-      delta: string
-    }) {
-      yield* events.publish(MessageV2.Event.PartDelta, input)
-    })
+      const clearRevert = Effect.fn("Session.clearRevert")(function* (sessionID: SessionID) {
+        yield* patch(sessionID, { time: { updated: Date.now() }, revert: null }).pipe(Effect.orDie)
+      })
 
-    /** Finds the first message matching the predicate, searching newest-first. */
-    const findMessage: Interface["findMessage"] = Effect.fn("Session.findMessage")(function* (sessionID, predicate) {
-      const size = 50
-      let before: string | undefined
-      while (true) {
-        const page = yield* MessageV2.page({ sessionID, limit: size, before }).pipe(
-          Effect.provideService(Database.Service, database),
+      const setSummary = Effect.fn("Session.setSummary")(function* (input: {
+        sessionID: SessionID
+        summary: Info["summary"]
+      }) {
+        yield* patch(input.sessionID, { time: { updated: Date.now() }, summary: input.summary }).pipe(Effect.orDie)
+      })
+
+      const setShare = Effect.fn("Session.setShare")(function* (input: { sessionID: SessionID; share: Info["share"] }) {
+        yield* patch(input.sessionID, { share: input.share ?? null, time: { updated: Date.now() } }).pipe(Effect.orDie)
+      })
+
+      const setWorkspace = Effect.fn("Session.setWorkspace")(function* (input: {
+        sessionID: SessionID
+        workspaceID: Info["workspaceID"]
+      }) {
+        yield* patch(input.sessionID, { workspaceID: input.workspaceID, time: { updated: Date.now() } }).pipe(
+          Effect.orDie,
         )
-        if (page.items.length === 0) break
-        for (let i = page.items.length - 1; i >= 0; i--) {
-          const item = page.items[i]
-          if (item && predicate(item)) return Option.some(item)
-        }
-        if (!page.more || !page.cursor) break
-        before = page.cursor
-      }
-      return Option.none<SessionV1.WithParts>()
-    })
+      })
 
-    return Service.of({
-      list,
-      listGlobal,
-      prepare,
-      createPrepared,
-      create,
-      prepareFork,
-      forkPrepared,
-      touch,
-      get,
-      setTitle,
-      setArchived,
-      setMetadata,
-      setAgentModel,
-      setPermission,
-      setRevert,
-      clearRevert,
-      setSummary,
-      setShare,
-      setWorkspace,
-      diff,
-      messages,
-      children,
-      removeLeaf,
-      updateMessage,
-      removeMessage,
-      removePart,
-      updatePart,
-      getPart,
-      updatePartDelta,
-      findMessage,
-    })
-  }),
-)
+      const diff = Effect.fn("Session.diff")(function* (sessionID: SessionID) {
+        void sessionID
+        return [] as Snapshot.FileDiff[]
+      })
+
+      const messages: Interface["messages"] = Effect.fn("Session.messages")(function* (input) {
+        if (input.limit) {
+          return (yield* MessageV2.page({ sessionID: input.sessionID, limit: input.limit }).pipe(
+            Effect.provideService(Database.Service, database),
+          )).items
+        }
+
+        const size = 50
+        const result = [] as SessionV1.WithParts[]
+        let before: string | undefined
+        while (true) {
+          const page = yield* MessageV2.page({ sessionID: input.sessionID, limit: size, before }).pipe(
+            Effect.provideService(Database.Service, database),
+          )
+          if (page.items.length === 0) break
+          for (let i = page.items.length - 1; i >= 0; i--) {
+            const item = page.items[i]
+            if (item) result.push(item)
+          }
+          if (!page.more || !page.cursor) break
+          before = page.cursor
+        }
+        return result.reverse()
+      })
+
+      const removeMessage = Effect.fn("Session.removeMessage")(function* (input: {
+        sessionID: SessionID
+        messageID: MessageID
+      }) {
+        yield* events.publish(SessionV1.Event.MessageRemoved, {
+          sessionID: input.sessionID,
+          messageID: input.messageID,
+        })
+        return input.messageID
+      })
+
+      const removePart = Effect.fn("Session.removePart")(function* (input: {
+        sessionID: SessionID
+        messageID: MessageID
+        partID: PartID
+      }) {
+        yield* events.publish(SessionV1.Event.PartRemoved, {
+          sessionID: input.sessionID,
+          messageID: input.messageID,
+          partID: input.partID,
+        })
+        return input.partID
+      })
+
+      const updatePartDelta = Effect.fnUntraced(function* (input: {
+        sessionID: SessionID
+        messageID: MessageID
+        partID: PartID
+        field: string
+        delta: string
+      }) {
+        yield* events.publish(MessageV2.Event.PartDelta, input)
+      })
+
+      /** Finds the first message matching the predicate, searching newest-first. */
+      const findMessage: Interface["findMessage"] = Effect.fn("Session.findMessage")(function* (sessionID, predicate) {
+        const size = 50
+        let before: string | undefined
+        while (true) {
+          const page = yield* MessageV2.page({ sessionID, limit: size, before }).pipe(
+            Effect.provideService(Database.Service, database),
+          )
+          if (page.items.length === 0) break
+          for (let i = page.items.length - 1; i >= 0; i--) {
+            const item = page.items[i]
+            if (item && predicate(item)) return Option.some(item)
+          }
+          if (!page.more || !page.cursor) break
+          before = page.cursor
+        }
+        return Option.none<SessionV1.WithParts>()
+      })
+
+      return Service.of({
+        list,
+        listGlobal,
+        prepare,
+        createPrepared,
+        create,
+        prepareFork,
+        forkPrepared,
+        touch,
+        get,
+        setTitle,
+        setArchived,
+        setMetadata,
+        setAgentModel,
+        setPermission,
+        setRevert,
+        clearRevert,
+        setSummary,
+        setShare,
+        setWorkspace,
+        diff,
+        messages,
+        children,
+        removeLeaf,
+        updateMessage,
+        removeMessage,
+        removePart,
+        updatePart,
+        getPart,
+        updatePartDelta,
+        findMessage,
+      })
+    }),
+  )
 
 function listByProject(
   db: Database.Interface["db"],

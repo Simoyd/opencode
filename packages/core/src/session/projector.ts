@@ -341,10 +341,12 @@ const layer = Layer.effectDiscard(
           .get()
           .pipe(Effect.orDie)
         if (!message) {
-          return yield* Effect.die(new EventV2.InvalidDurableEventError({
-            type: event.type,
-            message: `Message removal requires canonical message ${event.data.messageID}`,
-          }))
+          return yield* Effect.die(
+            new EventV2.InvalidDurableEventError({
+              type: event.type,
+              message: `Message removal requires canonical message ${event.data.messageID}`,
+            }),
+          )
         }
         if (message.sessionID !== event.data.sessionID) {
           return yield* Effect.die(`Message ${event.data.messageID} collides with a different persisted owner`)
@@ -366,10 +368,12 @@ const layer = Layer.effectDiscard(
           .get()
           .pipe(Effect.orDie)
         if (!removed) {
-          return yield* Effect.die(new EventV2.InvalidDurableEventError({
-            type: event.type,
-            message: `Message removal did not mutate canonical message ${event.data.messageID}`,
-          }))
+          return yield* Effect.die(
+            new EventV2.InvalidDurableEventError({
+              type: event.type,
+              message: `Message removal did not mutate canonical message ${event.data.messageID}`,
+            }),
+          )
         }
         yield* reconcileRegions(db, event, event.data.sessionID, {
           removed: {
@@ -389,10 +393,12 @@ const layer = Layer.effectDiscard(
           .get()
           .pipe(Effect.orDie)
         if (!row) {
-          return yield* Effect.die(new EventV2.InvalidDurableEventError({
-            type: event.type,
-            message: `Part removal requires canonical part ${event.data.partID}`,
-          }))
+          return yield* Effect.die(
+            new EventV2.InvalidDurableEventError({
+              type: event.type,
+              message: `Part removal requires canonical part ${event.data.partID}`,
+            }),
+          )
         }
         if (row.message_id !== event.data.messageID || row.session_id !== event.data.sessionID) {
           return yield* Effect.die(`Part ${event.data.partID} collides with a different persisted owner`)
@@ -419,10 +425,12 @@ const layer = Layer.effectDiscard(
           .get()
           .pipe(Effect.orDie)
         if (!removed) {
-          return yield* Effect.die(new EventV2.InvalidDurableEventError({
-            type: event.type,
-            message: `Part removal did not mutate canonical part ${event.data.partID}`,
-          }))
+          return yield* Effect.die(
+            new EventV2.InvalidDurableEventError({
+              type: event.type,
+              message: `Part removal did not mutate canonical part ${event.data.partID}`,
+            }),
+          )
         }
         yield* reconcileRegions(db, event, parent.session_id, {
           messageID: parent.id,

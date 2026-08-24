@@ -42,9 +42,15 @@ type State = {
 
 export interface Interface {
   readonly successorPending: (sessionID: SessionID) => Effect.Effect<boolean>
-  readonly admit: <A, E, R>(sessionID: SessionID, work: Effect.Effect<A, E, R>) => Effect.Effect<A, E | Session.NotFound | Session.BusyError, R>
+  readonly admit: <A, E, R>(
+    sessionID: SessionID,
+    work: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | Session.NotFound | Session.BusyError, R>
   readonly create: (input?: Session.CreateInput) => Effect.Effect<Session.Info, Session.NotFound | Session.BusyError>
-  readonly fork: (input: { sessionID: SessionID; messageID?: import("./schema").MessageID }) => Effect.Effect<Session.Info, Session.NotFound | Session.BusyError>
+  readonly fork: (input: {
+    sessionID: SessionID
+    messageID?: import("./schema").MessageID
+  }) => Effect.Effect<Session.Info, Session.NotFound | Session.BusyError>
   readonly cancel: (sessionID: SessionID) => Effect.Effect<void, Session.BusyError>
   readonly remove: (sessionID: SessionID) => Effect.Effect<void, Session.NotFound | Session.BusyError>
   readonly removeWorkspace: <A, E, R>(
@@ -52,7 +58,10 @@ export interface Interface {
     stop: Effect.Effect<void, E, R>,
     remove: Effect.Effect<A, E, R>,
   ) => Effect.Effect<A, E, R>
-  readonly commit: <B, E, R>(sessionID: SessionID, work: Effect.Effect<B, E, R>) => Effect.Effect<B, Exclude<E, RunnerBusyError> | Session.NotFound | Session.BusyError, R>
+  readonly commit: <B, E, R>(
+    sessionID: SessionID,
+    work: Effect.Effect<B, E, R>,
+  ) => Effect.Effect<B, Exclude<E, RunnerBusyError> | Session.NotFound | Session.BusyError, R>
   readonly submit: <B, E, R>(
     sessionID: SessionID,
     onInterrupt: Effect.Effect<SessionV1.WithParts>,
@@ -148,23 +157,20 @@ const layer = Layer.effect(
       return yield* data.gate.withPermits(1)(
         Effect.gen(function* () {
           if (data.closed) return yield* busyError(sessionID)
-          const owner = !sessionID || mode === "new"
-            ? {
-                ancestors: new Set<SessionID>(),
-                workspaceIDs: new Set(
-                  [workspaceID].filter((id): id is WorkspaceV2.ID => id !== undefined),
-                ),
-              }
-            : yield* ancestry(sessionID).pipe(
-                Effect.map((current) => ({
-                  ancestors: current.ancestors,
-                  workspaceIDs: new Set(
-                    [current.workspaceID, workspaceID].filter(
-                      (id): id is WorkspaceV2.ID => id !== undefined,
+          const owner =
+            !sessionID || mode === "new"
+              ? {
+                  ancestors: new Set<SessionID>(),
+                  workspaceIDs: new Set([workspaceID].filter((id): id is WorkspaceV2.ID => id !== undefined)),
+                }
+              : yield* ancestry(sessionID).pipe(
+                  Effect.map((current) => ({
+                    ancestors: current.ancestors,
+                    workspaceIDs: new Set(
+                      [current.workspaceID, workspaceID].filter((id): id is WorkspaceV2.ID => id !== undefined),
                     ),
-                  ),
-                })),
-              )
+                  })),
+                )
           const blockedRoot = Array.from(owner.ancestors).find(
             (id) => data.closingRoots.has(id) || data.closedRoots.has(id),
           )
@@ -210,9 +216,7 @@ const layer = Layer.effect(
       work: Effect.Effect<A, E, R>,
     ) =>
       Effect.acquireUseRelease(
-        InstanceState.get(state).pipe(
-          Effect.flatMap((data) => beginAdmission(data, sessionID, workspaceID, "new")),
-        ),
+        InstanceState.get(state).pipe(Effect.flatMap((data) => beginAdmission(data, sessionID, workspaceID, "new"))),
         (admission) => work.pipe(Effect.provideService(AdmissionOwner, admission.id)),
         (admission) => InstanceState.get(state).pipe(Effect.flatMap((data) => endAdmission(data, admission))),
       )
@@ -247,12 +251,13 @@ const layer = Layer.effect(
       const finalize = (exit: Exit.Exit<unknown, unknown>) =>
         Effect.forEach(
           Array.from(leases.entries()),
-          ([id, [current, lease]]) => lease.owner
-            ? Effect.gen(function* () {
-                if (!settledResources.has(id)) yield* current.settleStop(lease).pipe(Effect.exit)
-                yield* current.commitStop(lease, voidExit(exit))
-              })
-            : Effect.void,
+          ([id, [current, lease]]) =>
+            lease.owner
+              ? Effect.gen(function* () {
+                  if (!settledResources.has(id)) yield* current.settleStop(lease).pipe(Effect.exit)
+                  yield* current.commitStop(lease, voidExit(exit))
+                })
+              : Effect.void,
           { concurrency: "unbounded", discard: true },
         ).pipe(
           Effect.ensuring(
@@ -273,9 +278,7 @@ const layer = Layer.effect(
 
       return yield* Effect.gen(function* () {
         const retainedPostorder = data.removalClosures.get(sessionID)
-        const sessionInfo = retainedPostorder
-          ? undefined
-          : yield* sessions.get(sessionID)
+        const sessionInfo = retainedPostorder ? undefined : yield* sessions.get(sessionID)
         yield* data.gate.withPermits(1)(
           Effect.gen(function* () {
             if (data.removalRoots.has(sessionID) && mode !== "Remove") return yield* busyError(sessionID)
@@ -426,44 +429,44 @@ const layer = Layer.effect(
         const ownerAdmissionID = yield* AdmissionOwner
         return yield* data.closeGate.withPermits(1)(
           Effect.gen(function* () {
-              yield* data.gate.withPermits(1)(Effect.sync(() => data.closingWorkspaces.add(workspaceID)))
-              yield* stop
-              const admitted = yield* data.gate.withPermits(1)(
-                Effect.sync(() =>
-                  Array.from(data.admissions.values())
-                    .filter((item) => item.id !== ownerAdmissionID && item.workspaceIDs.has(workspaceID))
-                    .map((item) => item.done),
-                ),
-              )
-              yield* Effect.forEach(admitted, Deferred.await, { concurrency: "unbounded", discard: true })
-              const roots = (yield* sessions.list({ workspaceID, roots: true })).toSorted((left, right) =>
-                left.id.localeCompare(right.id),
-              )
-              const rootIDs = new Set(roots.map((root) => root.id))
-              for (const [rootID, ownerWorkspaceID] of data.removalWorkspaces) {
-                if (ownerWorkspaceID === workspaceID) rootIDs.add(rootID)
-              }
-              for (const rootID of Array.from(rootIDs).toSorted()) {
-                yield* settleTree(data, rootID, "Remove", {
-                  admissionAlreadyClosed: true,
-                  removalWorkspaceID: workspaceID,
-                }).pipe(Effect.orDie)
-              }
-              const result = yield* removeEffect
-              yield* data.gate.withPermits(1)(
-                Effect.sync(() => {
-                  data.closingWorkspaces.delete(workspaceID)
-                  data.closedWorkspaces.add(workspaceID)
-                }),
-              )
-              return result
-            }).pipe(
-              Effect.onExit((exit) =>
-                Exit.isSuccess(exit)
-                  ? Effect.void
-                  : data.gate.withPermits(1)(Effect.sync(() => data.closingWorkspaces.delete(workspaceID))),
+            yield* data.gate.withPermits(1)(Effect.sync(() => data.closingWorkspaces.add(workspaceID)))
+            yield* stop
+            const admitted = yield* data.gate.withPermits(1)(
+              Effect.sync(() =>
+                Array.from(data.admissions.values())
+                  .filter((item) => item.id !== ownerAdmissionID && item.workspaceIDs.has(workspaceID))
+                  .map((item) => item.done),
               ),
+            )
+            yield* Effect.forEach(admitted, Deferred.await, { concurrency: "unbounded", discard: true })
+            const roots = (yield* sessions.list({ workspaceID, roots: true })).toSorted((left, right) =>
+              left.id.localeCompare(right.id),
+            )
+            const rootIDs = new Set(roots.map((root) => root.id))
+            for (const [rootID, ownerWorkspaceID] of data.removalWorkspaces) {
+              if (ownerWorkspaceID === workspaceID) rootIDs.add(rootID)
+            }
+            for (const rootID of Array.from(rootIDs).toSorted()) {
+              yield* settleTree(data, rootID, "Remove", {
+                admissionAlreadyClosed: true,
+                removalWorkspaceID: workspaceID,
+              }).pipe(Effect.orDie)
+            }
+            const result = yield* removeEffect
+            yield* data.gate.withPermits(1)(
+              Effect.sync(() => {
+                data.closingWorkspaces.delete(workspaceID)
+                data.closedWorkspaces.add(workspaceID)
+              }),
+            )
+            return result
+          }).pipe(
+            Effect.onExit((exit) =>
+              Exit.isSuccess(exit)
+                ? Effect.void
+                : data.gate.withPermits(1)(Effect.sync(() => data.closingWorkspaces.delete(workspaceID))),
             ),
+          ),
         )
       })
 
@@ -503,13 +506,7 @@ const layer = Layer.effect(
         ),
       )
 
-    const submitPrepared: Interface["submitPrepared"] = (
-      parentSessionID,
-      sessionID,
-      onInterrupt,
-      admission,
-      work,
-    ) =>
+    const submitPrepared: Interface["submitPrepared"] = (parentSessionID, sessionID, onInterrupt, admission, work) =>
       Effect.acquireUseRelease(
         InstanceState.get(state).pipe(Effect.flatMap((data) => beginAdmission(data, parentSessionID))),
         (parentAdmission) =>
@@ -558,39 +555,44 @@ const layer = Layer.effect(
       const finalize = (exit: Exit.Exit<unknown, unknown>) =>
         Effect.forEach(
           Array.from(leases.entries()),
-          ([id, [current, lease]]) => lease.owner
-            ? Effect.gen(function* () {
-                if (!settledResources.has(id)) yield* current.settleStop(lease).pipe(Effect.exit)
-                yield* current.commitStop(lease, voidExit(exit))
-              })
-            : Effect.void,
+          ([id, [current, lease]]) =>
+            lease.owner
+              ? Effect.gen(function* () {
+                  if (!settledResources.has(id)) yield* current.settleStop(lease).pipe(Effect.exit)
+                  yield* current.commitStop(lease, voidExit(exit))
+                })
+              : Effect.void,
           { concurrency: "unbounded", discard: true },
         )
       const close = Effect.gen(function* () {
-          for (const [id, current] of Array.from(data.runners.entries())) {
-            const lease = yield* current.quiesce("Close")
-            if (!lease.satisfied) leases.set(id, [current, lease])
-          }
-          yield* background.close()
-           yield* settleLeaseResources(Array.from(leases.keys()), leases, settledResources).pipe(Effect.orDie)
-          const admitted = yield* data.gate.withPermits(1)(
-            Effect.sync(() => Array.from(data.admissions.values()).map((item) => item.done)),
-          )
-          yield* Effect.forEach(admitted, Deferred.await, { concurrency: "unbounded", discard: true })
-          const late: SessionID[] = []
-          for (const [id, current] of Array.from(data.runners.entries())) {
-            if (leases.has(id)) continue
-            const lease = yield* current.quiesce("Close")
-            if (lease.satisfied) continue
-            leases.set(id, [current, lease])
-            late.push(id)
-          }
-          yield* settleLeaseResources(late, leases, settledResources).pipe(Effect.orDie)
-          data.runners.clear()
-        }).pipe(Effect.onExit((exit) => finalize(exit).pipe(Effect.orDie)))
+        for (const [id, current] of Array.from(data.runners.entries())) {
+          const lease = yield* current.quiesce("Close")
+          if (!lease.satisfied) leases.set(id, [current, lease])
+        }
+        yield* background.close()
+        yield* settleLeaseResources(Array.from(leases.keys()), leases, settledResources).pipe(Effect.orDie)
+        const admitted = yield* data.gate.withPermits(1)(
+          Effect.sync(() => Array.from(data.admissions.values()).map((item) => item.done)),
+        )
+        yield* Effect.forEach(admitted, Deferred.await, { concurrency: "unbounded", discard: true })
+        const late: SessionID[] = []
+        for (const [id, current] of Array.from(data.runners.entries())) {
+          if (leases.has(id)) continue
+          const lease = yield* current.quiesce("Close")
+          if (lease.satisfied) continue
+          leases.set(id, [current, lease])
+          late.push(id)
+        }
+        yield* settleLeaseResources(late, leases, settledResources).pipe(Effect.orDie)
+        data.runners.clear()
+      }).pipe(Effect.onExit((exit) => finalize(exit).pipe(Effect.orDie)))
       return Effect.uninterruptible(
         Effect.gen(function* () {
-          yield* data.gate.withPermits(1)(Effect.sync(() => { data.closed = true }))
+          yield* data.gate.withPermits(1)(
+            Effect.sync(() => {
+              data.closed = true
+            }),
+          )
           yield* data.closeGate.withPermits(1)(close)
         }),
       )
@@ -626,9 +628,11 @@ const settleLeaseResources = Effect.fnUntraced(function* (
     (id) => {
       const item = leases.get(id)
       if (!item) return Effect.succeed(Exit.void)
-      return (item[1].owner
-        ? item[0].settleStop(item[1]).pipe(Effect.tap(() => Effect.sync(() => settled.add(id))))
-        : item[0].awaitStop(item[1])).pipe(Effect.exit)
+      return (
+        item[1].owner
+          ? item[0].settleStop(item[1]).pipe(Effect.tap(() => Effect.sync(() => settled.add(id))))
+          : item[0].awaitStop(item[1])
+      ).pipe(Effect.exit)
     },
     { concurrency: 1 },
   )

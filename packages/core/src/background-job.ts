@@ -154,48 +154,42 @@ export const make = Effect.gen(function* () {
     exit: Exit.Exit<string, unknown>,
   ) {
     const completed_at = yield* Clock.currentTimeMillis
-    const prepared = yield* SynchronizedRef.modify(
-      state.registry,
-      (registry): readonly [PrepareResult, Registry] => {
-        const job = registry.jobs.get(id)
-        if (!job || job.token !== token || job.info.status !== "running") {
-          return [{}, registry] as const
-        }
-        const pending = job.pending - 1
-        const output =
-          Exit.isSuccess(exit) && (!job.output || sequence > job.output.sequence)
-            ? { sequence, text: exit.value }
-            : job.output
-        if (Exit.isSuccess(exit) && pending > 0) {
-          return [
-            {},
-            { ...registry, jobs: new Map(registry.jobs).set(id, { ...job, pending, output }) },
-          ] as const
-        }
-        const status: Exclude<Status, "running"> = Exit.isSuccess(exit)
-          ? "completed"
-          : Cause.hasInterruptsOnly(exit.cause)
-            ? "cancelled"
-            : "error"
-        const info = {
-          ...job.info,
-          status,
-          completed_at,
-          ...(output ? { output: output.text } : {}),
-          ...(Exit.isFailure(exit) ? { error: errorText(Cause.squash(exit.cause)) } : {}),
-        }
-        const next = { ...job, info, pending: 0, output, onPromote: undefined, terminalDelivery: undefined }
-        return [
-          {
-            info,
-            delivery: job.info.metadata?.background === true ? job.terminalDelivery : undefined,
-            scope: job.scope,
-            completion: job.completion,
-          },
-          { ...registry, jobs: new Map(registry.jobs).set(id, next) },
-        ] as const
-      },
-    )
+    const prepared = yield* SynchronizedRef.modify(state.registry, (registry): readonly [PrepareResult, Registry] => {
+      const job = registry.jobs.get(id)
+      if (!job || job.token !== token || job.info.status !== "running") {
+        return [{}, registry] as const
+      }
+      const pending = job.pending - 1
+      const output =
+        Exit.isSuccess(exit) && (!job.output || sequence > job.output.sequence)
+          ? { sequence, text: exit.value }
+          : job.output
+      if (Exit.isSuccess(exit) && pending > 0) {
+        return [{}, { ...registry, jobs: new Map(registry.jobs).set(id, { ...job, pending, output }) }] as const
+      }
+      const status: Exclude<Status, "running"> = Exit.isSuccess(exit)
+        ? "completed"
+        : Cause.hasInterruptsOnly(exit.cause)
+          ? "cancelled"
+          : "error"
+      const info = {
+        ...job.info,
+        status,
+        completed_at,
+        ...(output ? { output: output.text } : {}),
+        ...(Exit.isFailure(exit) ? { error: errorText(Cause.squash(exit.cause)) } : {}),
+      }
+      const next = { ...job, info, pending: 0, output, onPromote: undefined, terminalDelivery: undefined }
+      return [
+        {
+          info,
+          delivery: job.info.metadata?.background === true ? job.terminalDelivery : undefined,
+          scope: job.scope,
+          completion: job.completion,
+        },
+        { ...registry, jobs: new Map(registry.jobs).set(id, next) },
+      ] as const
+    })
     if (!prepared.info) return
     const preparedInfo = prepared.info
     const registrationExit = prepared.delivery
@@ -212,35 +206,38 @@ export const make = Effect.gen(function* () {
       yield* Deferred.succeed(prepared.completion, registeredInfo).pipe(Effect.asVoid)
     }
 
-    const deliveryExit = Exit.isSuccess(registrationExit) && registrationExit.value
-      ? yield* registrationExit.value.run.pipe(Effect.exit)
-      : registrationExit
-    const result = yield* SynchronizedRef.modify(
-      state.registry,
-      (registry): readonly [PrepareResult, Registry] => {
-        const job = registry.jobs.get(id)
-        const info = Exit.isFailure(deliveryExit)
-          ? {
-              ...preparedInfo,
-              status: "error" as const,
-              error: errorText(Cause.squash(deliveryExit.cause)),
-            }
-          : registeredInfo
-        if (!job || job.token !== token) {
-          return [{ info, scope: prepared.scope, completion: prepared.completion }, registry]
-        }
-        const next = { ...job, info }
-        return [
-          { info: snapshot(next), scope: job.scope, completion: job.completion },
-          { ...registry, jobs: new Map(registry.jobs).set(id, next) },
-        ]
-      },
-    )
+    const deliveryExit =
+      Exit.isSuccess(registrationExit) && registrationExit.value
+        ? yield* registrationExit.value.run.pipe(Effect.exit)
+        : registrationExit
+    const result = yield* SynchronizedRef.modify(state.registry, (registry): readonly [PrepareResult, Registry] => {
+      const job = registry.jobs.get(id)
+      const info = Exit.isFailure(deliveryExit)
+        ? {
+            ...preparedInfo,
+            status: "error" as const,
+            error: errorText(Cause.squash(deliveryExit.cause)),
+          }
+        : registeredInfo
+      if (!job || job.token !== token) {
+        return [{ info, scope: prepared.scope, completion: prepared.completion }, registry]
+      }
+      const next = { ...job, info }
+      return [
+        { info: snapshot(next), scope: job.scope, completion: job.completion },
+        { ...registry, jobs: new Map(registry.jobs).set(id, next) },
+      ]
+    })
     if (result.info && result.scope && result.completion) {
       const info = result.info
       const completion = result.completion
       yield* Scope.close(result.scope, Exit.void).pipe(
-        Effect.onExit((exit) => Deferred.done(completion, Exit.map(exit, () => info)).pipe(Effect.ignore)),
+        Effect.onExit((exit) =>
+          Deferred.done(
+            completion,
+            Exit.map(exit, () => info),
+          ).pipe(Effect.ignore),
+        ),
         Effect.forkIn(state.scope, { startImmediately: true }),
       )
     }
@@ -313,10 +310,10 @@ export const make = Effect.gen(function* () {
               onPromote: input.onPromote,
               terminalDelivery: input.terminalDelivery,
             }
-            return [{ info: snapshot(job), scope, token }, { ...registry, jobs: new Map(registry.jobs).set(id, job) }] as readonly [
-              StartResult,
-              Registry,
-            ]
+            return [
+              { info: snapshot(job), scope, token },
+              { ...registry, jobs: new Map(registry.jobs).set(id, job) },
+            ] as readonly [StartResult, Registry]
           }),
         )
         if ("scope" in result)
@@ -336,27 +333,24 @@ export const make = Effect.gen(function* () {
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const tail = yield* Deferred.make<void>()
-        const result = yield* SynchronizedRef.modify(
-          state.registry,
-          (registry): readonly [ExtendResult, Registry] => {
-            const job = registry.jobs.get(input.id)
-            if (registry.closed || !job || job.info.status !== "running") {
-              return [{ extended: false }, registry]
-            }
-            return [
-              { extended: true, previous: job.tail, scope: job.scope, tail, token: job.token, sequence: job.next },
-              {
-                ...registry,
-                jobs: new Map(registry.jobs).set(input.id, {
-                  ...job,
-                  pending: job.pending + 1,
-                  next: job.next + 1,
-                  tail,
-                }),
-              },
-            ]
-          },
-        )
+        const result = yield* SynchronizedRef.modify(state.registry, (registry): readonly [ExtendResult, Registry] => {
+          const job = registry.jobs.get(input.id)
+          if (registry.closed || !job || job.info.status !== "running") {
+            return [{ extended: false }, registry]
+          }
+          return [
+            { extended: true, previous: job.tail, scope: job.scope, tail, token: job.token, sequence: job.next },
+            {
+              ...registry,
+              jobs: new Map(registry.jobs).set(input.id, {
+                ...job,
+                pending: job.pending + 1,
+                next: job.next + 1,
+                tail,
+              }),
+            },
+          ]
+        })
         if (!result.extended) return false
         yield* fork(
           result.scope,
@@ -440,7 +434,10 @@ export const make = Effect.gen(function* () {
     })
     if (result.scope && result.info && result.completion) {
       const exit = yield* Scope.close(result.scope, Exit.void).pipe(Effect.exit)
-      yield* Deferred.done(result.completion, Exit.map(exit, () => result.info!)).pipe(Effect.ignore)
+      yield* Deferred.done(
+        result.completion,
+        Exit.map(exit, () => result.info!),
+      ).pipe(Effect.ignore)
     }
     return result.completion ? yield* Deferred.await(result.completion) : result.info
   })
@@ -462,11 +459,9 @@ export const make = Effect.gen(function* () {
       if (result.done) yield* Deferred.await(result.done)
       return
     }
-    const exits = yield* Effect.forEach(
-      result.ids,
-      (id) => cancel(id).pipe(Effect.asVoid, Effect.exit),
-      { concurrency: 1 },
-    )
+    const exits = yield* Effect.forEach(result.ids, (id) => cancel(id).pipe(Effect.asVoid, Effect.exit), {
+      concurrency: 1,
+    })
     yield* SynchronizedRef.update(state.registry, (registry) => ({ ...registry, jobs: new Map() }))
     const failure = exits.find(Exit.isFailure)
     yield* Deferred.done(result.done, failure ?? Exit.void).pipe(Effect.ignore)

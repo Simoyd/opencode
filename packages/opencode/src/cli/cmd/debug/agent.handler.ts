@@ -195,9 +195,7 @@ const createToolContext = Effect.fn("Cli.debug.agent.createToolContext")(functio
   }
 })
 
-const mapLifecycleErrors = <A, E, R>(
-  self: Effect.Effect<A, E | Session.BusyError | NotFoundError, R>,
-) =>
+const mapLifecycleErrors = <A, E, R>(self: Effect.Effect<A, E | Session.BusyError | NotFoundError, R>) =>
   self.pipe(
     Effect.catchIf(Session.BusyError.isInstance, (error) => fail(`Session is busy: ${error.sessionID}`)),
     Effect.catchIf(NotFoundError.isInstance, (error) => fail(error.message)),

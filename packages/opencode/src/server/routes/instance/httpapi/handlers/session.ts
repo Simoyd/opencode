@@ -311,9 +311,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
             arguments: "",
           })
           .pipe(
-            Effect.mapError((error) =>
-              Session.BusyError.isInstance(error) ? error : new HttpApiError.BadRequest({}),
-            ),
+            Effect.mapError((error) => (Session.BusyError.isInstance(error) ? error : new HttpApiError.BadRequest({}))),
           ),
       )
       return true
@@ -327,13 +325,13 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const share = Effect.fn("SessionHttpApi.share")(function* (ctx: { params: { sessionID: SessionID } }) {
       yield* requireSession(ctx.params.sessionID)
       yield* SessionError.mapLifecycle(
-        shareSvc.share(ctx.params.sessionID).pipe(
-          Effect.mapError((error) =>
-            Session.BusyError.isInstance(error)
-              ? error
-              : new HttpApiError.InternalServerError({}),
+        shareSvc
+          .share(ctx.params.sessionID)
+          .pipe(
+            Effect.mapError((error) =>
+              Session.BusyError.isInstance(error) ? error : new HttpApiError.InternalServerError({}),
+            ),
           ),
-        ),
       )
       return yield* requireSession(ctx.params.sessionID)
     })
@@ -345,9 +343,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           .unshare(ctx.params.sessionID)
           .pipe(
             Effect.mapError((error) =>
-              Session.BusyError.isInstance(error)
-                ? error
-                : new HttpApiError.InternalServerError({}),
+              Session.BusyError.isInstance(error) ? error : new HttpApiError.InternalServerError({}),
             ),
           ),
       )
@@ -377,14 +373,15 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       yield* requireSession(ctx.params.sessionID)
       const message = yield* SessionError.mapLifecycle(
         promptSvc
-          .prompt({
-            ...ctx.payload,
-            sessionID: ctx.params.sessionID,
-          }, "manual")
+          .prompt(
+            {
+              ...ctx.payload,
+              sessionID: ctx.params.sessionID,
+            },
+            "manual",
+          )
           .pipe(
-            Effect.mapError((error) =>
-              Session.BusyError.isInstance(error) ? error : new HttpApiError.BadRequest({}),
-            ),
+            Effect.mapError((error) => (Session.BusyError.isInstance(error) ? error : new HttpApiError.BadRequest({}))),
           ),
       )
       return HttpServerResponse.stream(Stream.make(JSON.stringify(message)).pipe(Stream.encodeText), {
@@ -401,9 +398,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         promptSvc
           .promptAdmitted({ ...ctx.payload, sessionID: ctx.params.sessionID }, "manual")
           .pipe(
-            Effect.mapError((error) =>
-              Session.BusyError.isInstance(error) ? error : new HttpApiError.BadRequest({}),
-            ),
+            Effect.mapError((error) => (Session.BusyError.isInstance(error) ? error : new HttpApiError.BadRequest({}))),
           ),
       )
       return HttpApiSchema.NoContent.make()
@@ -418,9 +413,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         promptSvc
           .command({ ...ctx.payload, sessionID: ctx.params.sessionID })
           .pipe(
-            Effect.mapError((error) =>
-              Session.BusyError.isInstance(error) ? error : new HttpApiError.BadRequest({}),
-            ),
+            Effect.mapError((error) => (Session.BusyError.isInstance(error) ? error : new HttpApiError.BadRequest({}))),
           ),
       )
     })
@@ -540,12 +533,18 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       if (!(yield* validCompletedToolAttachments(payload))) return yield* new HttpApiError.BadRequest({})
       if (stored.type === "text" && payload.type === "text") {
         return yield* SessionError.mapLifecycle(
-          runState.commit(ctx.params.sessionID, session.updatePart({ ...payload, serverProvenance: stored.serverProvenance })),
+          runState.commit(
+            ctx.params.sessionID,
+            session.updatePart({ ...payload, serverProvenance: stored.serverProvenance }),
+          ),
         )
       }
       if (stored.type === "tool" && payload.type === "tool") {
         return yield* SessionError.mapLifecycle(
-          runState.commit(ctx.params.sessionID, session.updatePart({ ...payload, serverProvenance: stored.serverProvenance })),
+          runState.commit(
+            ctx.params.sessionID,
+            session.updatePart({ ...payload, serverProvenance: stored.serverProvenance }),
+          ),
         )
       }
       return yield* SessionError.mapLifecycle(

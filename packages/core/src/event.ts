@@ -1,6 +1,20 @@
 export * as EventV2 from "./event"
 
-import { Cause, Context, Deferred, Effect, Fiber, Layer, Option, PubSub, Queue, Schema, Scope, Semaphore, Stream } from "effect"
+import {
+  Cause,
+  Context,
+  Deferred,
+  Effect,
+  Fiber,
+  Layer,
+  Option,
+  PubSub,
+  Queue,
+  Schema,
+  Scope,
+  Semaphore,
+  Stream,
+} from "effect"
 import { Event } from "@opencode-ai/schema/event"
 import type { Data, Definition, Payload } from "@opencode-ai/schema/event"
 import { and, asc, eq, gt, inArray } from "drizzle-orm"
@@ -251,14 +265,10 @@ export const layerWith = (options?: LayerOptions) =>
 
         const currentSequence = row?.seq ?? -1
         const eventIDs = replay.events.map((item) => item.payload.id)
-        const existingByID = eventIDs.length === 0
-          ? []
-          : yield* db
-              .select()
-              .from(EventTable)
-              .where(inArray(EventTable.id, eventIDs))
-              .all()
-              .pipe(Effect.orDie)
+        const existingByID =
+          eventIDs.length === 0
+            ? []
+            : yield* db.select().from(EventTable).where(inArray(EventTable.id, eventIDs)).all().pipe(Effect.orDie)
         const existingIDs = new Map(existingByID.map((item) => [item.id, item]))
         for (const item of replay.events) {
           const durable = item.payload.durable!
@@ -323,27 +333,27 @@ export const layerWith = (options?: LayerOptions) =>
               }
             }),
           )
-           yield* Deferred.await(postCommitDrained).pipe(
-             Effect.andThen(
-               Effect.gen(function* () {
-                  listeners.length = 0
-                  afterListeners.length = 0
-                  routes.length = 0
-                  projectors.clear()
-                 yield* PubSub.shutdown(pubsub.all)
-                 yield* Effect.forEach(
-                   pubsub.durable.values(),
-                   (pubsubs) => Effect.forEach(pubsubs, PubSub.shutdown, { discard: true }),
-                   { discard: true },
-                 )
-                 yield* Effect.forEach(pubsub.typed.values(), PubSub.shutdown, { discard: true })
-                 pubsub.durable.clear()
-                 pubsub.typed.clear()
-                 yield* Scope.close(postCommitScope, exit)
-               }),
-             ),
-             Effect.forkDetach,
-           )
+          yield* Deferred.await(postCommitDrained).pipe(
+            Effect.andThen(
+              Effect.gen(function* () {
+                listeners.length = 0
+                afterListeners.length = 0
+                routes.length = 0
+                projectors.clear()
+                yield* PubSub.shutdown(pubsub.all)
+                yield* Effect.forEach(
+                  pubsub.durable.values(),
+                  (pubsubs) => Effect.forEach(pubsubs, PubSub.shutdown, { discard: true }),
+                  { discard: true },
+                )
+                yield* Effect.forEach(pubsub.typed.values(), PubSub.shutdown, { discard: true })
+                pubsub.durable.clear()
+                pubsub.typed.clear()
+                yield* Scope.close(postCommitScope, exit)
+              }),
+            ),
+            Effect.forkDetach,
+          )
         }),
       )
 
@@ -479,11 +489,7 @@ export const layerWith = (options?: LayerOptions) =>
         })
       }
 
-      const postCommit = (
-        aggregateIDs: ReadonlySet<string>,
-        events: readonly Payload[],
-        isolateListeners: boolean,
-      ) =>
+      const postCommit = (aggregateIDs: ReadonlySet<string>, events: readonly Payload[], isolateListeners: boolean) =>
         Effect.gen(function* () {
           yield* Effect.forEach(
             aggregateIDs,
@@ -512,7 +518,7 @@ export const layerWith = (options?: LayerOptions) =>
           const id = ++nextPostCommit
           activePostCommit.add(id)
           return yield* postCommit(aggregateIDs, events, isolateListeners).pipe(
-             Effect.interruptible,
+            Effect.interruptible,
             Effect.ensuring(
               postCommitGate.withPermits(1)(
                 Effect.gen(function* () {
@@ -645,53 +651,54 @@ export const layerWith = (options?: LayerOptions) =>
                   yield* requirePostCommitAdmission
                   const result = yield* db
                     .transaction(
-                      () => restore(
-                        use({
-                          publish: <D extends Definition>(definition: D, data: Data<D>, options?: PublishOptions) =>
-                            Effect.gen(function* () {
-                              if (!definition.durable) {
-                                return yield* Effect.die(
-                                  new InvalidDurableEventError({
-                                    type: definition.type,
-                                    message: "Atomic event publication requires durable events",
-                                  }),
+                      () =>
+                        restore(
+                          use({
+                            publish: <D extends Definition>(definition: D, data: Data<D>, options?: PublishOptions) =>
+                              Effect.gen(function* () {
+                                if (!definition.durable) {
+                                  return yield* Effect.die(
+                                    new InvalidDurableEventError({
+                                      type: definition.type,
+                                      message: "Atomic event publication requires durable events",
+                                    }),
+                                  )
+                                }
+                                const location = options?.location ?? serviceLocation
+                                const event = {
+                                  id: options?.id ?? ID.create(),
+                                  ...(options?.metadata ? { metadata: options.metadata } : {}),
+                                  type: definition.type,
+                                  ...(location ? { location } : {}),
+                                  data,
+                                } as Payload<D>
+                                const committed = yield* commitDurableEvent(
+                                  definition,
+                                  event,
+                                  undefined,
+                                  options?.commit,
                                 )
-                              }
-                              const location = options?.location ?? serviceLocation
-                              const event = {
-                                id: options?.id ?? ID.create(),
-                                ...(options?.metadata ? { metadata: options.metadata } : {}),
-                                type: definition.type,
-                                ...(location ? { location } : {}),
-                                data,
-                              } as Payload<D>
-                              const committed = yield* commitDurableEvent(
-                                definition,
-                                event,
-                                undefined,
-                                options?.commit,
-                              )
-                              if (!committed) {
-                                return yield* Effect.die(
-                                  new InvalidDurableEventError({
-                                    type: definition.type,
-                                    message: `Atomic event publication did not commit ${definition.type}`,
-                                  }),
-                                )
-                              }
-                              const next = {
-                                ...event,
-                                durable: {
-                                  aggregateID: committed.aggregateID,
-                                  seq: committed.seq,
-                                  version: definition.durable.version,
-                                },
-                              } as Payload<D>
-                              published.push(next)
-                              return next
-                            }),
-                        }),
-                      ),
+                                if (!committed) {
+                                  return yield* Effect.die(
+                                    new InvalidDurableEventError({
+                                      type: definition.type,
+                                      message: `Atomic event publication did not commit ${definition.type}`,
+                                    }),
+                                  )
+                                }
+                                const next = {
+                                  ...event,
+                                  durable: {
+                                    aggregateID: committed.aggregateID,
+                                    seq: committed.seq,
+                                    version: definition.durable.version,
+                                  },
+                                } as Payload<D>
+                                published.push(next)
+                                return next
+                              }),
+                          }),
+                        ),
                       { behavior: "immediate" },
                     )
                     .pipe(Effect.orDie)
@@ -781,60 +788,57 @@ export const layerWith = (options?: LayerOptions) =>
                 yield* requirePostCommitAdmission
                 const committed = yield* db
                   .transaction(
-                    () => restore(
-                      Effect.gen(function* () {
-                        const inspection = yield* inspectReplay(replay, options)
-                        const row = inspection.row
-                        const currentSequence = inspection.currentSequence
-                        const firstNew = inspection.acceptedPrefixLength
-                        if (options?.ownerID && row && row.ownerID == null) {
-                          yield* db
-                            .update(EventSequenceTable)
-                            .set({ owner_id: options.ownerID })
-                            .where(eq(EventSequenceTable.aggregate_id, replay.aggregateID))
-                            .run()
-                            .pipe(Effect.orDie)
-                        }
+                    () =>
+                      restore(
+                        Effect.gen(function* () {
+                          const inspection = yield* inspectReplay(replay, options)
+                          const row = inspection.row
+                          const currentSequence = inspection.currentSequence
+                          const firstNew = inspection.acceptedPrefixLength
+                          if (options?.ownerID && row && row.ownerID == null) {
+                            yield* db
+                              .update(EventSequenceTable)
+                              .set({ owner_id: options.ownerID })
+                              .where(eq(EventSequenceTable.aggregate_id, replay.aggregateID))
+                              .run()
+                              .pipe(Effect.orDie)
+                          }
 
-                        const accepted: Payload[] = []
-                        for (const item of replay.events) {
-                          const durable = item.payload.durable!
-                          if (durable.seq <= currentSequence) continue
-                          const result = yield* commitDurableEvent(
-                            item.definition,
-                            item.payload,
-                            {
-                              seq: durable.seq,
-                              aggregateID: replay.aggregateID,
-                              ownerID: options?.ownerID,
-                              strictOwner: options?.strictOwner,
-                            },
-                            undefined,
-                          )
-                          if (!result) continue
-                          accepted.push({
-                            ...item.payload,
-                            durable: {
-                              aggregateID: result.aggregateID,
-                              seq: result.seq,
-                              version: item.definition.durable!.version,
-                            },
-                          })
-                        }
-                        return accepted
-                      }),
-                    ),
+                          const accepted: Payload[] = []
+                          for (const item of replay.events) {
+                            const durable = item.payload.durable!
+                            if (durable.seq <= currentSequence) continue
+                            const result = yield* commitDurableEvent(
+                              item.definition,
+                              item.payload,
+                              {
+                                seq: durable.seq,
+                                aggregateID: replay.aggregateID,
+                                ownerID: options?.ownerID,
+                                strictOwner: options?.strictOwner,
+                              },
+                              undefined,
+                            )
+                            if (!result) continue
+                            accepted.push({
+                              ...item.payload,
+                              durable: {
+                                aggregateID: result.aggregateID,
+                                seq: result.seq,
+                                version: item.definition.durable!.version,
+                              },
+                            })
+                          }
+                          return accepted
+                        }),
+                      ),
                     { behavior: "immediate" },
                   )
                   .pipe(Effect.orDie)
                 if (committed.length === 0) return undefined
                 const published = options?.publish ? committed : []
                 yield* admitRoutes(published)
-                return yield* admitPostCommit(
-                  new Set([replay.aggregateID]),
-                  published,
-                  true,
-                )
+                return yield* admitPostCommit(new Set([replay.aggregateID]), published, true)
               }),
             )
             if (admitted) yield* restore(Fiber.join(admitted))
@@ -871,9 +875,7 @@ export const layerWith = (options?: LayerOptions) =>
               return Stream.fromPubSub(yield* getOrCreate(definition))
             }),
           ),
-        ).pipe(
-          Stream.map((event) => event as Payload<D>),
-        )
+        ).pipe(Stream.map((event) => event as Payload<D>))
 
       const streamAll = (): Stream.Stream<Payload> =>
         Stream.unwrap(

@@ -79,10 +79,7 @@ export interface Interface {
   readonly clear: (input: { sessionID: SessionID; contextID?: ContextID }) => Effect.Effect<void, InvalidError>
   readonly claim: (input: { sessionID: SessionID; messageID: MessageID }) => Effect.Effect<ClaimReceipt | undefined>
   readonly rollbackAdmission: (receipt: ClaimReceipt) => Effect.Effect<void>
-  readonly prepare: (input: {
-    sessionID: SessionID
-    messages: SessionV1.WithParts[]
-  }) => Effect.Effect<Prepared>
+  readonly prepare: (input: { sessionID: SessionID; messages: SessionV1.WithParts[] }) => Effect.Effect<Prepared>
   readonly consume: (receipt: ConsumptionReceipt) => Effect.Effect<void>
   readonly retire: (input: { sessionID: SessionID }) => Effect.Effect<void>
 }
@@ -142,7 +139,8 @@ const layer = Layer.effect(
       const current = contexts.get(input.sessionID)
       if (!current) return
       const retained = current.filter(
-        (entry) => entry.owner._tag === "Claimed" || (input.contextID !== undefined && entry.info.id !== input.contextID),
+        (entry) =>
+          entry.owner._tag === "Claimed" || (input.contextID !== undefined && entry.info.id !== input.contextID),
       )
       if (retained.length === 0) contexts.delete(input.sessionID)
       else contexts.set(input.sessionID, retained)
@@ -189,12 +187,7 @@ const layer = Layer.effect(
       for (const messageID of byMessage.keys()) {
         const matches = input.messages.filter((message) => message.info.id === messageID)
         const match = matches[0]
-        if (
-          matches.length !== 1 ||
-          !match ||
-          match.info.role !== "user" ||
-          match.info.sessionID !== input.sessionID
-        ) {
+        if (matches.length !== 1 || !match || match.info.role !== "user" || match.info.sessionID !== input.sessionID) {
           return yield* Effect.die(`Staged context owner ${messageID} is missing, duplicated, or malformed`)
         }
         owners.set(messageID, match.info)

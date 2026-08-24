@@ -87,9 +87,7 @@ const client = Layer.succeed(
         : Stream.fromIterable(responses === undefined ? response : (responses.shift() ?? []))
       const started = streamStarted ? Deferred.succeed(streamStarted, undefined) : Effect.void
       if (!streamGate) return Stream.unwrap(started.pipe(Effect.as(events)))
-      return Stream.unwrap(
-        started.pipe(Effect.andThen(Deferred.await(streamGate)), Effect.as(events)),
-      )
+      return Stream.unwrap(started.pipe(Effect.andThen(Deferred.await(streamGate)), Effect.as(events)))
     }) as unknown as LLMClientShape["stream"],
     generate: () => Effect.die("unused"),
   }),

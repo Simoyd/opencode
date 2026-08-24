@@ -162,9 +162,7 @@ export const TaskTool = Tool.define(
         ? yield* sessions.get(SessionID.make(params.task_id)).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
         : undefined
       if (session && session.parentID !== ctx.sessionID) {
-        return yield* Effect.fail(
-          new Error(`Task session ${session.id} is not a child of the invoking session`),
-        )
+        return yield* Effect.fail(new Error(`Task session ${session.id} is not a child of the invoking session`))
       }
 
       if (!ctx.extra?.bypassAgentCheck) {
@@ -296,9 +294,7 @@ export const TaskTool = Tool.define(
               }),
           )
           if (!admitted) {
-            return yield* Effect.die(
-              new Error(`Task provenance requires one exact parent tool part for ${toolCallID}`),
-            )
+            return yield* Effect.die(new Error(`Task provenance requires one exact parent tool part for ${toolCallID}`))
           }
           Object.assign(metadata, admittedMetadata)
           return true
@@ -350,7 +346,7 @@ export const TaskTool = Tool.define(
                   info.status === "completed"
                     ? `Background task completed: ${params.description}`
                     : `Background task failed: ${params.description}`,
-                text: info.status === "completed" ? info.output ?? "" : info.error ?? "",
+                text: info.status === "completed" ? (info.output ?? "") : (info.error ?? ""),
               }),
             },
           ],

@@ -3,9 +3,7 @@ import { Session } from "@/session/session"
 import { Effect } from "effect"
 import * as ApiError from "../errors"
 
-export function mapStorageNotFound<A, E, R>(
-  self: Effect.Effect<A, E | StorageNotFoundError, R>,
-) {
+export function mapStorageNotFound<A, E, R>(self: Effect.Effect<A, E | StorageNotFoundError, R>) {
   return self.pipe(
     Effect.catchTag("NotFoundError", (error) =>
       "message" in error && typeof error.message === "string"
@@ -17,9 +15,7 @@ export function mapStorageNotFound<A, E, R>(
 
 export const mapNotFound = (error: StorageNotFoundError) => ApiError.notFound(error.message)
 
-export function mapBusy<A, E, R>(
-  self: Effect.Effect<A, E | Session.BusyError, R>,
-) {
+export function mapBusy<A, E, R>(self: Effect.Effect<A, E | Session.BusyError, R>) {
   return self.pipe(
     Effect.catchTag("SessionBusyError", (error) =>
       "sessionID" in error && typeof error.sessionID === "string"
@@ -34,8 +30,6 @@ export function mapBusy<A, E, R>(
   )
 }
 
-export function mapLifecycle<A, E, R>(
-  self: Effect.Effect<A, E | StorageNotFoundError | Session.BusyError, R>,
-) {
+export function mapLifecycle<A, E, R>(self: Effect.Effect<A, E | StorageNotFoundError | Session.BusyError, R>) {
   return mapBusy(mapStorageNotFound(self))
 }
