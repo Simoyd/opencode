@@ -536,10 +536,14 @@ noCompactionContinuation.instance(
     const run = yield* prompt.prompt({ sessionID: chat.id, model: ref, parts: [{ type: "text", text: "initial work" }] }).pipe(Effect.forkChild)
     yield* awaitWithTimeout(llm.wait(2), "compaction request missing")
     yield* prompt.cancel(chat.id)
-    yield* Fiber.await(run)
+    const result = yield* Fiber.join(run)
     const summaries = (yield* sessions.messages({ sessionID: chat.id })).filter((message) => message.info.role === "assistant" && message.info.summary)
     expect(summaries).toHaveLength(1)
     expect(summaries[0].info.role === "assistant" && summaries[0].info.error?.name).toBe("MessageAbortedError")
+    expect(result.info.id).toBe(summaries[0].info.id)
+    if (result.info.role !== "assistant") throw new Error("expected assistant")
+    expect(result.info.error?.name).toBe("MessageAbortedError")
+    expect(result.info.error).toEqual(summaries[0].info.role === "assistant" ? summaries[0].info.error : undefined)
     expect(yield* llm.calls).toBe(2)
   }),
   15000,
