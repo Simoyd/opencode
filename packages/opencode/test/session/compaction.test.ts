@@ -317,7 +317,7 @@ function readCompactionPart(sessionID: SessionID) {
     .messages({ sessionID })
     .pipe(
       Effect.map((messages) =>
-        messages.at(-2)?.parts.find((item): item is SessionV1.CompactionPart => item.type === "compaction"),
+        messages.flatMap((message) => message.parts).findLast((item): item is SessionV1.CompactionPart => item.type === "compaction"),
       ),
     )
 }
@@ -948,7 +948,7 @@ describe("session.compaction.process", () => {
       })
 
       yield* Deferred.await(done).pipe(Effect.timeout("500 millis"))
-      expect(result).toBe("continue")
+      expect(result.disposition).toBe("continue")
       expect(seen).toContain(SessionCompaction.Event.Compacted.type)
       expect(seen.filter((type) => type.startsWith("session.next."))).toEqual([])
     }),
@@ -1038,7 +1038,7 @@ describe("session.compaction.process", () => {
         (msg) => msg.info.role === "assistant" && msg.info.summary,
       )
 
-      expect(result).toBe("stop")
+      expect(result.disposition).toBe("stop")
       expect(summary?.info.role).toBe("assistant")
       if (summary?.info.role === "assistant") {
         expect(summary.info.finish).toBe("error")
@@ -1067,7 +1067,7 @@ describe("session.compaction.process", () => {
       const all = yield* ssn.messages({ sessionID: session.id })
       const last = all.at(-1)
 
-      expect(result).toBe("continue")
+      expect(result.disposition).toBe("continue")
       expect(last?.info.role).toBe("user")
       expect(last?.parts[0]).toMatchObject({
         type: "text",
@@ -1280,7 +1280,7 @@ describe("session.compaction.process", () => {
       const all = yield* ssn.messages({ sessionID: session.id })
       const last = all.at(-1)
 
-      expect(result).toBe("continue")
+      expect(result.disposition).toBe("continue")
       expect(last?.info.role).toBe("assistant")
       expect(
         all.some(
@@ -1340,7 +1340,7 @@ describe("session.compaction.process", () => {
         ),
       )
 
-      expect(result).toBe("continue")
+      expect(result.disposition).toBe("continue")
       expect(replayed?.info.role).toBe("user")
       expect(replayed?.parts.some((part) => part.type === "file")).toBe(false)
       expect(
@@ -1395,7 +1395,7 @@ describe("session.compaction.process", () => {
           part.type === "text" && part.serverProvenance?.type === "compaction-replay",
       )
 
-      expect(result).toBe("continue")
+      expect(result.disposition).toBe("continue")
       expect(carrier).toMatchObject({ text: "", synthetic: true })
       expect(carrier?.serverProvenance).toEqual({
         type: "compaction-replay",
@@ -1434,7 +1434,7 @@ describe("session.compaction.process", () => {
         message.parts.some((part) => part.type === "text" && part.serverProvenance?.type === "compaction-continuation"),
       )
 
-      expect(result).toBe("continue")
+      expect(result.disposition).toBe("continue")
       expect(last?.info.role).toBe("user")
       if (last?.parts[0]?.type === "text") {
         expect(last.parts[0].text).toContain("previous request exceeded the provider's size limit")
