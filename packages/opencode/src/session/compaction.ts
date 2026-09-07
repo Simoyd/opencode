@@ -174,7 +174,7 @@ export interface Interface {
     sessionID: SessionID
     auto: boolean
     overflow?: boolean
-  }) => Effect.Effect<"continue" | "stop">
+  }) => Effect.Effect<{ disposition: "continue" | "stop"; message: SessionV1.WithParts }>
   readonly create: (input: {
     sessionID: SessionID
     agent: string
@@ -463,11 +463,22 @@ const layer = Layer.effect(
 
       const summary = (yield* session.messages({ sessionID: input.sessionID }).pipe(Effect.orDie)).find(
         (item) => item.info.id === msg.id,
-      ) ?? {
-        info: processor.message,
-        parts: [],
+      )
+      if (!summary || summary.info.role !== "assistant") {
+        throw new Error("Compaction assistant was not persisted")
       }
-      if (!MessageV2.isUsableCompactionSummary(summary)) return "stop"
+      if (!MessageV2.isUsableCompactionSummary(summary)) {
+        if (!summary.info.error) {
+          summary.info.error = MessageV2.fromError(new Error("Compaction did not produce a usable summary"), {
+            providerID: summary.info.providerID,
+          })
+          summary.info.finish = "error"
+          summary.info.time.completed ??= Date.now()
+          yield* session.updateMessage(summary.info)
+          yield* events.publish(Session.Event.Error, { sessionID: input.sessionID, error: summary.info.error })
+        }
+        return { disposition: "stop" as const, message: summary }
+      }
 
       if (compactionPart && selected.tail_start_id && compactionPart.tail_start_id !== selected.tail_start_id) {
         yield* session.updatePart({
@@ -588,11 +599,10 @@ const layer = Layer.effect(
         }
       }
 
-      if (processor.message.error) return "stop"
       if (result === "continue") {
         yield* events.publish(Event.Compacted, { sessionID: input.sessionID })
       }
-      return result
+      return { disposition: result === "continue" ? ("continue" as const) : ("stop" as const), message: summary }
     })
 
     const create = Effect.fn("SessionCompaction.create")(function* (input: {
@@ -623,8 +633,7 @@ const layer = Layer.effect(
     return Service.of({
       isOverflow,
       prune,
-      process: (input) =>
-        processCompaction(input).pipe(Effect.map((result) => (result === "continue" ? "continue" : "stop"))),
+      process: processCompaction,
       create,
     })
   }),

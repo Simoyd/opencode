@@ -325,6 +325,12 @@ export const TaskTool = Tool.define(
         if (failed?.type === "tool" && failed.state.status === "error") {
           return yield* Effect.fail(new Error(`Subagent failed (task_id: ${nextSession.id}): ${failed.state.error}`))
         }
+        if (result.info.role === "assistant" && result.info.summary === true) {
+          return result.parts
+            .filter((item): item is SessionV1.TextPart => item.type === "text" && item.text.trim().length > 0)
+            .map((item) => item.text)
+            .join("\n\n")
+        }
         return result.parts.findLast((item) => item.type === "text")?.text ?? ""
       })
 

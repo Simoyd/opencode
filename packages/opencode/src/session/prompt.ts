@@ -1231,19 +1231,32 @@ const layer = Layer.effect(
           }
 
           if (task?.type === "compaction") {
-            yield* compaction.process({
+            const result = yield* compaction.process({
               messages: msgs,
               parentID: task.messageID,
               sessionID,
               auto: task.auto,
               overflow: task.overflow,
             })
+            latestAssistant = result.message
             // A failed or unusable summary is terminal for this compaction attempt,
             // but another durable external turn may already belong to this drain.
             continue
           }
 
           if (!lastUser) break
+
+          // Failed compaction retains the source history. Do not rerun that
+          // exhausted turn, but still drain external work admitted after its marker.
+          if (
+            latestAssistant?.info.role === "assistant" &&
+            latestAssistant.info.summary === true &&
+            latestAssistant.info.error
+          ) {
+            const ownerID = latestAssistant.info.parentID
+            const owner = msgs.find((message) => message.info.id === ownerID)
+            if (owner && MessageV2.compareHydratedMessagePhysicalOrder(lastUser, owner) <= 0) break
+          }
 
           if (
             lastAssistant &&
