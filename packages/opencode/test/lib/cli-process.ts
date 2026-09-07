@@ -220,7 +220,7 @@ export function withCliFixture<A, E>(
           const proc = yield* Effect.acquireRelease(
             Effect.try({
               try: () =>
-                Bun.spawn(["bun", "run", "--conditions=browser", cliEntry, ...args], {
+                Bun.spawn(["bun", "run", cliEntry, ...args], {
                   cwd: home,
                   env: { ...inherited, ...env, ...opts?.env },
                   stdin: "ignore",
@@ -311,7 +311,7 @@ export function withCliFixture<A, E>(
       const options = runOpts(opts)
       const proc = yield* Effect.acquireRelease(
         Effect.sync(() =>
-          Bun.spawn(["bun", "run", "--conditions=browser", cliEntry, ...runArgs(message, opts)], {
+          Bun.spawn(["bun", "run", cliEntry, ...runArgs(message, opts)], {
             cwd: home,
             env: { ...inherited, ...env, ...options?.env },
             stdin: "ignore",
@@ -352,7 +352,7 @@ export function withCliFixture<A, E>(
       // as a finalizer error during test teardown.
       const proc = yield* Effect.acquireRelease(
         Effect.sync(() =>
-          Bun.spawn(["bun", "run", "--conditions=browser", cliEntry, ...argv], {
+          Bun.spawn(["bun", "run", cliEntry, ...argv], {
             cwd: home,
             env: { ...inherited, ...env, ...opts?.env },
             stdout: "pipe",
@@ -423,7 +423,7 @@ export function withCliFixture<A, E>(
       // Either way we await proc.exited so the test scope doesn't leak.
       const proc = yield* Effect.acquireRelease(
         Effect.sync(() =>
-          Bun.spawn(["bun", "run", "--conditions=browser", cliEntry, ...argv], {
+          Bun.spawn(["bun", "run", cliEntry, ...argv], {
             cwd: opts?.cwd ?? home,
             env: { ...inherited, ...env, ...opts?.env },
             stdin: "pipe",
