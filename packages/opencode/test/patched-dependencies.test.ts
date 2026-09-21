@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import path from "path"
+import { createOpenAI } from "@ai-sdk/openai"
+import type { LanguageModelV3StreamPart } from "@ai-sdk/provider"
 
 // Bun applies a patch only to the exact `name@version` named in
 // `patchedDependencies`. Bumping the dependency without regenerating the patch
@@ -24,6 +26,38 @@ describe("patched dependencies", () => {
         const installed = (await file.json()).version as string
         expect(installed, `${workspace} resolves ${name}@${installed}; patch is for ${version}`).toBe(version)
       }
+    })
+  }
+})
+
+describe("OpenAI service-tier patch", () => {
+  for (const api of ["chat", "responses"] as const) {
+    test.each(["flex", "priority"])(`${api} preserves explicit %s for a model outside the SDK allowlist`, async (tier) => {
+      const requests: unknown[] = []
+      const provider = createOpenAI({
+        apiKey: "test-only",
+        fetch: Object.assign(
+          async (_url: RequestInfo | URL, init?: RequestInit) => {
+            requests.push(JSON.parse(String(init?.body)))
+            return new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
+          },
+          { preconnect: () => undefined },
+        ),
+      })
+      const result = await provider[api]("gpt-6").doStream({
+        prompt: [{ role: "user", content: [{ type: "text", text: "test" }] }],
+        providerOptions: { openai: { serviceTier: tier } },
+      })
+      const starts: unknown[] = []
+      await result.stream.pipeTo(
+        new WritableStream<LanguageModelV3StreamPart>({
+          write(part) {
+            if (part.type === "stream-start") starts.push(part)
+          },
+        }),
+      )
+      expect(requests).toEqual([expect.objectContaining({ model: "gpt-6", service_tier: tier })])
+      expect(starts).toEqual([expect.objectContaining({ warnings: [] })])
     })
   }
 })

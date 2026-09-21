@@ -117,6 +117,7 @@ const scenarios: Scenario[] = [
     ),
   http.protected.get("/path", "path.get").json(200, (body, ctx) => {
     object(body)
+    check(body.home === path.join(exerciseGlobalRoot, "home"), "home should resolve inside the isolated exercise root")
     check(body.directory === ctx.directory, "directory should resolve from x-opencode-directory")
     check(body.worktree === ctx.directory, "worktree should resolve from x-opencode-directory")
   }),
