@@ -46,6 +46,7 @@ type HttpError = {
   type: "http-error"
   status: number
   body: unknown
+  headers?: Record<string, string>
 }
 
 export type Item = Sse | HttpError
@@ -437,8 +438,10 @@ const reset = Effect.fn("TestLLMServer.reset")(function* (item: Sse) {
     res.writeHead(200, { "content-type": "text/event-stream" })
     for (const part of item.head) res.write(line(part))
     for (const part of item.tail) res.write(line(part))
-    res.destroy(new Error("connection reset"))
   })
+  // A caller can wait for a consumed delta before interrupting a midstream response.
+  if (item.wait) yield* Effect.promise(() => Promise.resolve(item.wait))
+  yield* Effect.sync(() => res.destroy(new Error("connection reset")))
   return yield* Effect.never
 })
 
@@ -446,6 +449,7 @@ function fail(item: HttpError) {
   return HttpServerResponse.text(JSON.stringify(item.body), {
     status: item.status,
     contentType: "application/json",
+    headers: item.headers,
   })
 }
 

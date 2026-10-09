@@ -1031,7 +1031,7 @@ describe("session.message-v2.toModelMessage", () => {
     expect(await MessageV2.toModelMessages(input, model)).toStrictEqual([])
   })
 
-  test("includes aborted assistant messages only when they have non-step-start/reasoning content", async () => {
+  test("retry markers stay model transparent and do not admit aborted reasoning-only messages", async () => {
     const assistantID1 = "m-assistant-1"
     const assistantID2 = "m-assistant-2"
 
@@ -1072,6 +1072,18 @@ describe("session.message-v2.toModelMessage", () => {
         ] as SessionV1.Part[],
       },
     ]
+
+    for (const message of input) {
+      message.parts.push({
+        ...basePart(message.info.id, `${message.info.id}-retry`),
+        type: "retry",
+        attempt: 1,
+        maxRetries: 5,
+        error: new SessionV1.APIError({ message: "service unavailable", isRetryable: true }).toObject(),
+        time: { created: 1, scheduled: 2 },
+        disposition: "interrupted",
+      })
+    }
 
     expect(await MessageV2.toModelMessages(input, model)).toStrictEqual([
       {

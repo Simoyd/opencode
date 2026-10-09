@@ -447,6 +447,141 @@ const boot = Effect.fn("test.boot")(function* () {
   return { processors, session, provider }
 })
 
+const retryScenario = Effect.fn("test.retryScenario")(function* (dir: string) {
+  const { processors, session, provider } = yield* boot()
+  const chat = yield* session.create({})
+  const parent = yield* user(chat.id, "unchanged request")
+  const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+  delete msg.finish
+  const model = yield* provider.getModel(ref.providerID, ref.modelID)
+  const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model })
+  const process = handle.process({
+    user: parent,
+    sessionID: chat.id,
+    model,
+    agent: agent(),
+    system: [],
+    messages: [{ role: "user", content: "unchanged request" }],
+    tools: {},
+  })
+  const stored = MessageV2.get({ sessionID: chat.id, messageID: msg.id })
+  return { process, stored, chat }
+})
+
+for (const terminal of [503, 400]) {
+  it.live(`session.processor persists policy disposition after six attempts ending with ${terminal}`, () =>
+    provideTmpdirServer(
+      ({ dir, llm }) =>
+        Effect.gen(function* () {
+          yield* llm.push(
+            ...Array.from({ length: 6 }, (_, index) => ({
+              type: "http-error" as const,
+              status: index === 5 ? terminal : 503,
+              body: { error: { message: index === 5 && terminal === 400 ? "invalid request" : "service unavailable" } },
+              headers: { "retry-after-ms": "1" },
+            })),
+          )
+          const scenario = yield* retryScenario(dir)
+          expect(yield* scenario.process).toBe("stop")
+          const stored = yield* scenario.stored
+          const markers = stored.parts.filter((part) => part.type === "retry")
+          expect(yield* llm.calls).toBe(6)
+          expect(markers.map((part) => part.attempt)).toEqual([1, 2, 3, 4, 5])
+          expect(markers.every((part) => part.maxRetries === 5 && part.time.started !== undefined)).toBe(true)
+          expect(markers[4].disposition).toBe(terminal === 503 ? "exhausted" : "stopped")
+          expect(stored.info.role === "assistant" && stored.info.error?.name).toBe("APIError")
+          expect(stored.info.time).toHaveProperty("completed")
+          const inputs = yield* llm.inputs
+          expect(inputs.every((input) => JSON.stringify(input) === JSON.stringify(inputs[0]))).toBe(true)
+        }),
+      { config: (url) => providerCfg(url) },
+    ),
+  )
+}
+
+it.live("session.processor cancellation during backoff persists interruption without starting the retry", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        yield* llm.push({
+          type: "http-error",
+          status: 503,
+          body: { error: { message: "service unavailable" } },
+          headers: { "retry-after-ms": "60000" },
+        })
+        const scenario = yield* retryScenario(dir)
+        const events = yield* EventV2Bridge.Service
+        const scheduled = yield* Deferred.make<void>()
+        yield* events.listen((event) => {
+          if (event.type !== SessionStatus.Event.Status.type) return Effect.void
+          const data = event.data as typeof SessionStatus.Event.Status.data.Type
+          return data.sessionID === scenario.chat.id && data.status.type === "retry"
+            ? Deferred.succeed(scheduled, undefined).pipe(Effect.asVoid)
+            : Effect.void
+        })
+        const run = yield* scenario.process.pipe(Effect.forkChild)
+        yield* Deferred.await(scheduled)
+        yield* Fiber.interrupt(run)
+        const stored = yield* scenario.stored
+        const markers = stored.parts.filter((part) => part.type === "retry")
+        expect(yield* llm.calls).toBe(1)
+        expect(markers).toHaveLength(1)
+        expect(markers[0].time.started).toBeUndefined()
+        expect(markers[0].disposition).toBe("interrupted")
+        expect(stored.info.role === "assistant" && stored.info.error?.name).toBe("MessageAbortedError")
+        expect(stored.info.time).toHaveProperty("completed")
+      }),
+    { config: (url) => providerCfg(url) },
+  ),
+)
+
+const nonApiRetry = testEffect(
+  LayerNode.compile(root, [
+    ...replacements,
+    [
+      LLM.node,
+      Layer.effect(
+        LLM.Service,
+        Effect.sync(() => {
+          let calls = 0
+          return LLM.Service.of({
+            stream: () =>
+              ++calls === 1
+                ? Stream.make(LLMEvent.providerError({ message: "service unavailable" }))
+                : Stream.make(
+                    LLMEvent.textStart({ id: "answer" }),
+                    LLMEvent.textDelta({ id: "answer", text: "recovered" }),
+                    LLMEvent.textEnd({ id: "answer" }),
+                    LLMEvent.finish({ reason: "stop" }),
+                  ),
+          })
+        }),
+      ),
+    ],
+  ]),
+)
+
+nonApiRetry.live("session.processor persists retryable non API errors without recasting them", () =>
+  provideTmpdirInstance(
+    (dir) =>
+      Effect.gen(function* () {
+        const scenario = yield* retryScenario(dir)
+        expect(yield* scenario.process).toBe("continue")
+        const stored = yield* scenario.stored
+        const markers = stored.parts.filter((part) => part.type === "retry")
+        expect(markers).toHaveLength(1)
+        expect(markers[0]).toMatchObject({
+          attempt: 1,
+          maxRetries: 5,
+          disposition: "completed",
+          error: { name: "UnknownError" },
+        })
+        expect(stored.parts.some((part) => part.type === "text" && part.text === "recovered")).toBe(true)
+      }),
+    { config: cfg },
+  ),
+)
+
 const runRejectedTool = Effect.fn("test.runRejectedTool")(function* (dir: string, overflow = false) {
   const { processors, session, provider } = yield* boot()
   const chat = yield* session.create({})
@@ -845,7 +980,19 @@ it.live("session.processor effect tests reset reasoning state across retries", (
       Effect.gen(function* () {
         const { processors, session, provider } = yield* boot()
 
-        yield* llm.push(reply().reason("one").reset(), reply().reason("two").stop())
+        const consumed = defer<void>()
+        const events = yield* EventV2Bridge.Service
+        const off = yield* events.listen((event) => {
+          if (event.type === SessionV1.Event.PartDelta.type) {
+            const data = event.data as typeof SessionV1.Event.PartDelta.data.Type
+            if (data.delta === "partial") consumed.resolve()
+          }
+          return Effect.void
+        })
+        yield* llm.push(
+          reply().reason("one").text("partial").wait(consumed.promise).reset(),
+          reply().reason("two").text("answer").stop(),
+        )
 
         const chat = yield* session.create({})
         const parent = yield* user(chat.id, "reason")
@@ -881,6 +1028,27 @@ it.live("session.processor effect tests reset reasoning state across retries", (
         expect(yield* llm.calls).toBe(2)
         expect(reasoning.some((part) => part.text === "two")).toBe(true)
         expect(reasoning.some((part) => part.text === "onetwo")).toBe(false)
+        expect(
+          reasoning.map((part) => part.text),
+          JSON.stringify(parts),
+        ).toEqual(["one", "two"])
+        expect(reasoning.every((part) => part.time.end !== undefined)).toBe(true)
+        const marker = parts.find((part) => part.type === "retry")
+        expect(marker).toMatchObject({ attempt: 1, maxRetries: 5, disposition: "completed" })
+        expect(marker?.time.scheduled).toBeGreaterThanOrEqual(marker!.time.created)
+        expect(marker?.time.started).toBeGreaterThanOrEqual(marker!.time.scheduled!)
+        const content = parts.filter((part) => ["reasoning", "text", "retry"].includes(part.type))
+        expect(content.map((part) => part.type)).toEqual(["reasoning", "text", "retry", "reasoning", "text"])
+        const firstText = parts.find((part) => part.type === "text")
+        expect(firstText).toMatchObject({ text: "partial" })
+        expect(firstText?.time?.end).toBeLessThanOrEqual(marker!.time.created)
+        expect(reasoning[0].time.end).toBeLessThanOrEqual(marker!.time.created)
+        const inputs = yield* llm.inputs
+        expect(inputs[1]).toEqual(inputs[0])
+        const stored = yield* MessageV2.get({ sessionID: msg.sessionID, messageID: msg.id })
+        expect(stored.parts).toEqual(parts)
+        expect(stored.info.role === "assistant" && stored.info.error).toBeUndefined()
+        yield* off
       }),
     { config: (url) => providerCfg(url) },
   ),
