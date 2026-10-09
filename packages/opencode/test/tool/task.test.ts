@@ -260,22 +260,35 @@ function reply(
 
 describe("tool.task", () => {
   for (const asynchronous of [false, true]) {
-    background.instance(`multipart summary retains text bytes and ignores trailing blanks in ${asynchronous ? "background" : "foreground"} Task extraction`, () =>
-      Effect.gen(function* () {
-        const { chat, assistant } = yield* seed()
-        const tool = yield* TaskTool
-        const def = yield* tool.init()
-        const jobs = yield* BackgroundJob.Service
-        const promptOps = yield* stubOps({ summaryParts: [" first section\n", "\t", "second section ", ""] })
-        const result = yield* def.execute(
-          { description: "multipart child", prompt: "work", subagent_type: "general", background: asynchronous },
-          { sessionID: chat.id, messageID: assistant.id, callID: taskCallID, agent: "build", abort: new AbortController().signal, extra: { promptOps }, messages: [], metadata: () => Effect.void, ask: () => Effect.void },
-        )
-        const job = yield* jobs.wait({ id: result.metadata.sessionId })
-        expect(job.info?.status).toBe("completed")
-        expect(job.info?.output).toBe(" first section\n\n\nsecond section ")
-        if (!asynchronous) expect(result.output).toContain("<task_result>\n first section\n\n\nsecond section \n</task_result>")
-      }),
+    background.instance(
+      `multipart summary retains text bytes and ignores trailing blanks in ${asynchronous ? "background" : "foreground"} Task extraction`,
+      () =>
+        Effect.gen(function* () {
+          const { chat, assistant } = yield* seed()
+          const tool = yield* TaskTool
+          const def = yield* tool.init()
+          const jobs = yield* BackgroundJob.Service
+          const promptOps = yield* stubOps({ summaryParts: [" first section\n", "\t", "second section ", ""] })
+          const result = yield* def.execute(
+            { description: "multipart child", prompt: "work", subagent_type: "general", background: asynchronous },
+            {
+              sessionID: chat.id,
+              messageID: assistant.id,
+              callID: taskCallID,
+              agent: "build",
+              abort: new AbortController().signal,
+              extra: { promptOps },
+              messages: [],
+              metadata: () => Effect.void,
+              ask: () => Effect.void,
+            },
+          )
+          const job = yield* jobs.wait({ id: result.metadata.sessionId })
+          expect(job.info?.status).toBe("completed")
+          expect(job.info?.output).toBe(" first section\n\n\nsecond section ")
+          if (!asynchronous)
+            expect(result.output).toContain("<task_result>\n first section\n\n\nsecond section \n</task_result>")
+        }),
     )
   }
 

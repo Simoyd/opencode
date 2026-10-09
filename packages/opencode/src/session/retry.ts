@@ -180,22 +180,34 @@ function parseJSON(value: unknown) {
   })
 }
 
-export function policy(opts: {
+export function policy<E extends Err>(opts: {
   provider: string
-  parse: (error: unknown) => Err
-  set: (input: { attempt: number; message: string; action?: Retryable["action"]; next: number }) => Effect.Effect<void>
+  parse: (error: unknown) => E
+  set: (input: {
+    attempt: number
+    maxRetries: number
+    error: E
+    message: string
+    action?: Retryable["action"]
+    next: number
+  }) => Effect.Effect<void>
+  stop?: (disposition: "exhausted" | "stopped") => Effect.Effect<void>
 }) {
   return Schedule.fromStepWithMetadata(
     Effect.succeed((meta: Schedule.InputMetadata<unknown>) => {
       const error = opts.parse(meta.input)
       const retry = retryable(error, opts.provider)
-      if (!retry) return Cause.done(meta.attempt)
-      if (meta.attempt > RETRY_MAX_RETRIES) return Cause.done(meta.attempt)
+      if (!retry || meta.attempt > RETRY_MAX_RETRIES)
+        return (opts.stop?.(retry ? "exhausted" : "stopped") ?? Effect.void).pipe(
+          Effect.andThen(() => Cause.done(meta.attempt)),
+        )
       return Effect.gen(function* () {
         const wait = delay(meta.attempt, SessionV1.APIError.isInstance(error) ? error : undefined)
         const now = yield* Clock.currentTimeMillis
         yield* opts.set({
           attempt: meta.attempt,
+          maxRetries: RETRY_MAX_RETRIES,
+          error,
           message: retry.message,
           action: retry.action,
           next: now + wait,

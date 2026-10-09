@@ -244,7 +244,12 @@ function makeHttp(input?: PromptHarnessOptions) {
     [SessionSummary.node, summary],
     [LSP.node, lsp],
     [MCP.node, makeMcp(input?.mcpInstructions)],
-    [RuntimeFlags.node, input?.background ? RuntimeFlags.layer({ experimentalEventSystem: true, experimentalBackgroundSubagents: true }) : runtimeFlags],
+    [
+      RuntimeFlags.node,
+      input?.background
+        ? RuntimeFlags.layer({ experimentalEventSystem: true, experimentalBackgroundSubagents: true })
+        : runtimeFlags,
+    ],
   ] as const
   if (input?.processor === "blocking" && input.plugin) {
     return LayerNode.compile(root, [
@@ -449,18 +454,35 @@ for (const failure of ["whitespace", "provider"] as const) {
         const sessions = yield* Session.Service
         const prompt = yield* SessionPrompt.Service
         const chat = yield* sessions.create({ title: "failed automatic compaction" })
-        yield* llm.push(reply().text("stale predecessor").tool("todowrite", { todos: [] }).usage({ input: 95000, output: 1 }))
+        yield* llm.push(
+          reply().text("stale predecessor").tool("todowrite", { todos: [] }).usage({ input: 95000, output: 1 }),
+        )
         if (failure === "whitespace") yield* llm.text(" \n\t ")
-        else yield* llm.error(400, { error: { message: "original summary provider failure", type: "invalid_request_error" } })
-        const result = yield* prompt.prompt({ sessionID: chat.id, model: ref, parts: [{ type: "text", text: "child work" }] })
-        const assistants = (yield* sessions.messages({ sessionID: chat.id })).filter((message) => message.info.role === "assistant")
+        else
+          yield* llm.error(400, {
+            error: { message: "original summary provider failure", type: "invalid_request_error" },
+          })
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          model: ref,
+          parts: [{ type: "text", text: "child work" }],
+        })
+        const assistants = (yield* sessions.messages({ sessionID: chat.id })).filter(
+          (message) => message.info.role === "assistant",
+        )
         expect(assistants).toHaveLength(2)
         expect(result.info.id).toBe(assistants[1].info.id)
         if (result.info.role !== "assistant") throw new Error("expected assistant")
         expect(result.info.summary).toBe(true)
         expect(result.info.error?.name).toBe(failure === "whitespace" ? "UnknownError" : "APIError")
-        expect(JSON.stringify(result.info.error)).toContain(failure === "whitespace" ? "Compaction did not produce a usable summary" : "original summary provider failure")
-        expect(result.info.error).toEqual(assistants[1].info.role === "assistant" ? assistants[1].info.error : undefined)
+        expect(JSON.stringify(result.info.error)).toContain(
+          failure === "whitespace"
+            ? "Compaction did not produce a usable summary"
+            : "original summary provider failure",
+        )
+        expect(result.info.error).toEqual(
+          assistants[1].info.role === "assistant" ? assistants[1].info.error : undefined,
+        )
         expect(yield* llm.calls).toBe(2)
       }),
     15000,
@@ -471,19 +493,31 @@ for (const continuation of [false, true]) {
   const harness = continuation ? it : noCompactionContinuation
   harness.instance(
     `same run replaces nonempty stale text with ${continuation ? "continued answer" : "summary"}`,
-    () => Effect.gen(function* () {
-      const { llm } = yield* useServerConfig(providerCfg)
-      const sessions = yield* Session.Service
-      const prompt = yield* SessionPrompt.Service
-      const chat = yield* sessions.create({ title: "nonempty predecessor" })
-      yield* llm.push(reply().text("stale predecessor").tool("todowrite", { todos: [] }).usage({ input: 95000, output: 1 }), reply().text("fresh summary").stop())
-      if (continuation) yield* llm.text("continued answer")
-      const result = yield* prompt.prompt({ sessionID: chat.id, model: ref, parts: [{ type: "text", text: "child work" }] })
-      const assistants = (yield* sessions.messages({ sessionID: chat.id })).filter((message) => message.info.role === "assistant")
-      expect(result.info.id).toBe(assistants.at(-1)!.info.id)
-      expect(result.parts.filter((part) => part.type === "text").map((part) => part.text)).toEqual([continuation ? "continued answer" : "fresh summary"])
-      expect(yield* llm.calls).toBe(continuation ? 3 : 2)
-    }),
+    () =>
+      Effect.gen(function* () {
+        const { llm } = yield* useServerConfig(providerCfg)
+        const sessions = yield* Session.Service
+        const prompt = yield* SessionPrompt.Service
+        const chat = yield* sessions.create({ title: "nonempty predecessor" })
+        yield* llm.push(
+          reply().text("stale predecessor").tool("todowrite", { todos: [] }).usage({ input: 95000, output: 1 }),
+          reply().text("fresh summary").stop(),
+        )
+        if (continuation) yield* llm.text("continued answer")
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          model: ref,
+          parts: [{ type: "text", text: "child work" }],
+        })
+        const assistants = (yield* sessions.messages({ sessionID: chat.id })).filter(
+          (message) => message.info.role === "assistant",
+        )
+        expect(result.info.id).toBe(assistants.at(-1)!.info.id)
+        expect(result.parts.filter((part) => part.type === "text").map((part) => part.text)).toEqual([
+          continuation ? "continued answer" : "fresh summary",
+        ])
+        expect(yield* llm.calls).toBe(continuation ? 3 : 2)
+      }),
     15000,
   )
 }
@@ -497,120 +531,208 @@ for (const scenario of [
   const { failure, successor } = scenario
   noCompactionContinuation.instance(
     `same run ${successor ? "isolates successor results" : "drains later admitted external work"} after ${failure ? "failed" : "successful"} automatic compaction`,
-    () => Effect.gen(function* () {
-      const { llm } = yield* useServerConfig(providerCfg)
-      const sessions = yield* Session.Service
-      const prompt = yield* SessionPrompt.Service
-      const chat = yield* sessions.create({ title: "later work during compaction" })
-      const release = yield* Deferred.make<void>()
-      yield* llm.push(reply().tool("todowrite", { todos: [] }).usage({ input: 95000, output: 1 }), reply().wait(deferredAsPromise(release)).text(failure ? "  " : "fresh summary").stop(), reply().text("later external answer").stop())
-      const run = yield* prompt.prompt({ sessionID: chat.id, model: ref, parts: [{ type: "text", text: "initial work" }] }).pipe(Effect.forkChild)
-      yield* awaitWithTimeout(llm.wait(2), "compaction request missing")
-      const laterID = successor
-        ? (yield* prompt.promptAdmitted({ sessionID: chat.id, model: ref, parts: [{ type: "text", text: "later external work" }] })).info.id
-        : (yield* user(chat.id, "later external work", Math.max(...(yield* sessions.messages({ sessionID: chat.id })).map((message) => message.info.time.created)) + 1)).id
-      yield* Deferred.succeed(release, undefined)
-      const result = yield* awaitWithTimeout(Fiber.join(run), "original compaction run did not finish")
-      if (result.info.role !== "assistant") throw new Error("expected assistant")
-      const answer = successor ? yield* pollWithTimeout(sessions.messages({ sessionID: chat.id }).pipe(Effect.map((messages) => messages.find((message) => message.info.role === "assistant" && message.info.parentID === laterID && message.info.time.completed))), "successor answer missing") : result
-      expect(answer.info.role === "assistant" && answer.info.parentID).toBe(laterID)
-      expect(answer.parts.filter((part) => part.type === "text").map((part) => part.text)).toEqual(["later external answer"])
-      const summaries = (yield* sessions.messages({ sessionID: chat.id })).filter((message) => message.info.role === "assistant" && message.info.summary)
-      expect(summaries).toHaveLength(1)
-      expect(summaries[0].info.role === "assistant" && !!summaries[0].info.error).toBe(failure)
-      if (successor) expect(result.info.id).toBe(summaries[0].info.id)
-      expect(yield* llm.calls).toBe(3)
-    }),
+    () =>
+      Effect.gen(function* () {
+        const { llm } = yield* useServerConfig(providerCfg)
+        const sessions = yield* Session.Service
+        const prompt = yield* SessionPrompt.Service
+        const chat = yield* sessions.create({ title: "later work during compaction" })
+        const release = yield* Deferred.make<void>()
+        yield* llm.push(
+          reply().tool("todowrite", { todos: [] }).usage({ input: 95000, output: 1 }),
+          reply()
+            .wait(deferredAsPromise(release))
+            .text(failure ? "  " : "fresh summary")
+            .stop(),
+          reply().text("later external answer").stop(),
+        )
+        const run = yield* prompt
+          .prompt({ sessionID: chat.id, model: ref, parts: [{ type: "text", text: "initial work" }] })
+          .pipe(Effect.forkChild)
+        yield* awaitWithTimeout(llm.wait(2), "compaction request missing")
+        const laterID = successor
+          ? (yield* prompt.promptAdmitted({
+              sessionID: chat.id,
+              model: ref,
+              parts: [{ type: "text", text: "later external work" }],
+            })).info.id
+          : (yield* user(
+              chat.id,
+              "later external work",
+              Math.max(
+                ...(yield* sessions.messages({ sessionID: chat.id })).map((message) => message.info.time.created),
+              ) + 1,
+            )).id
+        yield* Deferred.succeed(release, undefined)
+        const result = yield* awaitWithTimeout(Fiber.join(run), "original compaction run did not finish")
+        if (result.info.role !== "assistant") throw new Error("expected assistant")
+        const answer = successor
+          ? yield* pollWithTimeout(
+              sessions
+                .messages({ sessionID: chat.id })
+                .pipe(
+                  Effect.map((messages) =>
+                    messages.find(
+                      (message) =>
+                        message.info.role === "assistant" &&
+                        message.info.parentID === laterID &&
+                        message.info.time.completed,
+                    ),
+                  ),
+                ),
+              "successor answer missing",
+            )
+          : result
+        expect(answer.info.role === "assistant" && answer.info.parentID).toBe(laterID)
+        expect(answer.parts.filter((part) => part.type === "text").map((part) => part.text)).toEqual([
+          "later external answer",
+        ])
+        const summaries = (yield* sessions.messages({ sessionID: chat.id })).filter(
+          (message) => message.info.role === "assistant" && message.info.summary,
+        )
+        expect(summaries).toHaveLength(1)
+        expect(summaries[0].info.role === "assistant" && !!summaries[0].info.error).toBe(failure)
+        if (successor) expect(result.info.id).toBe(summaries[0].info.id)
+        expect(yield* llm.calls).toBe(3)
+      }),
     15000,
   )
 }
 
 noCompactionContinuation.instance(
   "same run cancellation during automatic compaction preserves abort and stops provider work",
-  () => Effect.gen(function* () {
-    const { llm } = yield* useServerConfig(providerCfg)
-    const sessions = yield* Session.Service
-    const prompt = yield* SessionPrompt.Service
-    const chat = yield* sessions.create({ title: "cancel automatic compaction" })
-    yield* llm.push(reply().tool("todowrite", { todos: [] }).usage({ input: 95000, output: 1 }), reply().hang())
-    const run = yield* prompt.prompt({ sessionID: chat.id, model: ref, parts: [{ type: "text", text: "initial work" }] }).pipe(Effect.forkChild)
-    yield* awaitWithTimeout(llm.wait(2), "compaction request missing")
-    yield* prompt.cancel(chat.id)
-    const result = yield* Fiber.join(run)
-    const summaries = (yield* sessions.messages({ sessionID: chat.id })).filter((message) => message.info.role === "assistant" && message.info.summary)
-    expect(summaries).toHaveLength(1)
-    expect(summaries[0].info.role === "assistant" && summaries[0].info.error?.name).toBe("MessageAbortedError")
-    expect(result.info.id).toBe(summaries[0].info.id)
-    if (result.info.role !== "assistant") throw new Error("expected assistant")
-    expect(result.info.error?.name).toBe("MessageAbortedError")
-    expect(result.info.error).toEqual(summaries[0].info.role === "assistant" ? summaries[0].info.error : undefined)
-    expect(yield* llm.calls).toBe(2)
-  }),
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const chat = yield* sessions.create({ title: "cancel automatic compaction" })
+      yield* llm.push(reply().tool("todowrite", { todos: [] }).usage({ input: 95000, output: 1 }), reply().hang())
+      const run = yield* prompt
+        .prompt({ sessionID: chat.id, model: ref, parts: [{ type: "text", text: "initial work" }] })
+        .pipe(Effect.forkChild)
+      yield* awaitWithTimeout(llm.wait(2), "compaction request missing")
+      yield* prompt.cancel(chat.id)
+      const result = yield* Fiber.join(run)
+      const summaries = (yield* sessions.messages({ sessionID: chat.id })).filter(
+        (message) => message.info.role === "assistant" && message.info.summary,
+      )
+      expect(summaries).toHaveLength(1)
+      expect(summaries[0].info.role === "assistant" && summaries[0].info.error?.name).toBe("MessageAbortedError")
+      expect(result.info.id).toBe(summaries[0].info.id)
+      if (result.info.role !== "assistant") throw new Error("expected assistant")
+      expect(result.info.error?.name).toBe("MessageAbortedError")
+      expect(result.info.error).toEqual(summaries[0].info.role === "assistant" ? summaries[0].info.error : undefined)
+      expect(yield* llm.calls).toBe(2)
+    }),
   15000,
 )
 
 noCompactionContinuation.instance(
   "concurrent automatic compaction runs return only their own persisted summaries",
-  () => Effect.gen(function* () {
-    const { llm } = yield* useServerConfig(providerCfg)
-    const sessions = yield* Session.Service
-    const prompt = yield* SessionPrompt.Service
-    const chats = yield* Effect.forEach(["isolated-alpha", "isolated-beta"], (title) => sessions.create({ title }))
-    for (const chat of chats) {
-      yield* llm.pushMatch((hit) => JSON.stringify(hit.body).includes(chat.title),
-        reply().tool("todowrite", { todos: [] }).usage({ input: 95000, output: 1 }),
-        reply().text(`${chat.title} summary`).stop(),
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const chats = yield* Effect.forEach(["isolated-alpha", "isolated-beta"], (title) => sessions.create({ title }))
+      for (const chat of chats) {
+        yield* llm.pushMatch(
+          (hit) => JSON.stringify(hit.body).includes(chat.title),
+          reply().tool("todowrite", { todos: [] }).usage({ input: 95000, output: 1 }),
+          reply().text(`${chat.title} summary`).stop(),
+        )
+      }
+      const results = yield* Effect.forEach(
+        chats,
+        (chat) => prompt.prompt({ sessionID: chat.id, model: ref, parts: [{ type: "text", text: chat.title }] }),
+        { concurrency: "unbounded" },
       )
-    }
-    const results = yield* Effect.forEach(chats, (chat) => prompt.prompt({ sessionID: chat.id, model: ref, parts: [{ type: "text", text: chat.title }] }), { concurrency: "unbounded" })
-    for (const [index, result] of results.entries()) {
-      expect(result.info.sessionID).toBe(chats[index].id)
-      expect(result.parts.filter((part) => part.type === "text").map((part) => part.text)).toEqual([`${chats[index].title} summary`])
-      const summaries = (yield* sessions.messages({ sessionID: chats[index].id })).filter((message) => message.info.role === "assistant" && message.info.summary)
-      expect(summaries.map((message) => message.info.id)).toEqual([result.info.id])
-    }
-    expect(results[0].info.id).not.toBe(results[1].info.id)
-    expect(yield* llm.calls).toBe(4)
-  }),
+      for (const [index, result] of results.entries()) {
+        expect(result.info.sessionID).toBe(chats[index].id)
+        expect(result.parts.filter((part) => part.type === "text").map((part) => part.text)).toEqual([
+          `${chats[index].title} summary`,
+        ])
+        const summaries = (yield* sessions.messages({ sessionID: chats[index].id })).filter(
+          (message) => message.info.role === "assistant" && message.info.summary,
+        )
+        expect(summaries.map((message) => message.info.id)).toEqual([result.info.id])
+      }
+      expect(results[0].info.id).not.toBe(results[1].info.id)
+      expect(yield* llm.calls).toBe(4)
+    }),
   15000,
 )
 
 for (const background of [false, true]) {
   noCompactionContinuation.instance(
     `automatic compaction summary crosses real ${background ? "background" : "foreground"} Task ownership`,
-    () => Effect.gen(function* () {
-      const { llm } = yield* useServerConfig(providerCfg)
-      const sessions = yield* Session.Service
-      const prompt = yield* SessionPrompt.Service
-      const jobs = yield* BackgroundJob.Service
-      const chat = yield* sessions.create({ title: "parent task result", permission: [{ permission: "*", pattern: "*", action: "allow" }] })
-      yield* llm.push(reply().tool("task", { description: "compacting child", prompt: "child work", subagent_type: "general", background }))
-      yield* llm.pushMatch((hit) => JSON.stringify(hit.body).includes("child work") && !JSON.stringify(hit.body).includes("delegate now"),
-        reply().tool("todowrite", { todos: [] }).usage({ input: 95000, output: 1 }),
-        reply().text("owned child summary").stop(),
-      )
-      yield* llm.text("parent done")
-      yield* prompt.prompt({ sessionID: chat.id, model: ref, parts: [{ type: "text", text: "delegate now" }] })
-      const children = yield* sessions.children(chat.id)
-      expect(children).toHaveLength(1)
-      const child = children[0]
-      const completed = yield* jobs.wait({ id: child.id })
-      expect(completed.info?.status).toBe("completed")
-      expect(completed.info?.output).toBe("owned child summary")
-      const childMessages = yield* sessions.messages({ sessionID: child.id })
-      const summary = childMessages.find((message) => message.info.role === "assistant" && message.info.summary)
-      expect(summary?.parts.filter((part) => part.type === "text").map((part) => part.text)).toEqual(["owned child summary"])
-      const parent = yield* pollWithTimeout(sessions.messages({ sessionID: chat.id }).pipe(Effect.map((messages) => {
-        if (background && !messages.some((message) => message.info.role === "user" && message.parts.some((part) => part.type === "text" && part.text.includes("owned child summary")))) return
-        return messages
-      })), "background result was not admitted to parent")
-      const task = parent.flatMap((message) => message.parts).find((part) => part.type === "tool" && part.tool === "task")
-      if (task?.type !== "tool" || task.state.status !== "completed") throw new Error("expected completed parent Task")
-      expect(task.state.metadata?.childTurnMessageId).toBe(childMessages.find((message) => message.info.role === "user")?.info.id)
-      expect(task.state.metadata?.childTurnMessageId).not.toBe(summary?.info.id)
-      if (!background) expect(task.state.output).toContain("<task_result>\nowned child summary\n</task_result>")
-      yield* prompt.cancel(chat.id)
-    }),
+    () =>
+      Effect.gen(function* () {
+        const { llm } = yield* useServerConfig(providerCfg)
+        const sessions = yield* Session.Service
+        const prompt = yield* SessionPrompt.Service
+        const jobs = yield* BackgroundJob.Service
+        const chat = yield* sessions.create({
+          title: "parent task result",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* llm.push(
+          reply().tool("task", {
+            description: "compacting child",
+            prompt: "child work",
+            subagent_type: "general",
+            background,
+          }),
+        )
+        yield* llm.pushMatch(
+          (hit) =>
+            JSON.stringify(hit.body).includes("child work") && !JSON.stringify(hit.body).includes("delegate now"),
+          reply().tool("todowrite", { todos: [] }).usage({ input: 95000, output: 1 }),
+          reply().text("owned child summary").stop(),
+        )
+        yield* llm.text("parent done")
+        yield* prompt.prompt({ sessionID: chat.id, model: ref, parts: [{ type: "text", text: "delegate now" }] })
+        const children = yield* sessions.children(chat.id)
+        expect(children).toHaveLength(1)
+        const child = children[0]
+        const completed = yield* jobs.wait({ id: child.id })
+        expect(completed.info?.status).toBe("completed")
+        expect(completed.info?.output).toBe("owned child summary")
+        const childMessages = yield* sessions.messages({ sessionID: child.id })
+        const summary = childMessages.find((message) => message.info.role === "assistant" && message.info.summary)
+        expect(summary?.parts.filter((part) => part.type === "text").map((part) => part.text)).toEqual([
+          "owned child summary",
+        ])
+        const parent = yield* pollWithTimeout(
+          sessions.messages({ sessionID: chat.id }).pipe(
+            Effect.map((messages) => {
+              if (
+                background &&
+                !messages.some(
+                  (message) =>
+                    message.info.role === "user" &&
+                    message.parts.some((part) => part.type === "text" && part.text.includes("owned child summary")),
+                )
+              )
+                return
+              return messages
+            }),
+          ),
+          "background result was not admitted to parent",
+        )
+        const task = parent
+          .flatMap((message) => message.parts)
+          .find((part) => part.type === "tool" && part.tool === "task")
+        if (task?.type !== "tool" || task.state.status !== "completed")
+          throw new Error("expected completed parent Task")
+        expect(task.state.metadata?.childTurnMessageId).toBe(
+          childMessages.find((message) => message.info.role === "user")?.info.id,
+        )
+        expect(task.state.metadata?.childTurnMessageId).not.toBe(summary?.info.id)
+        if (!background) expect(task.state.output).toContain("<task_result>\nowned child summary\n</task_result>")
+        yield* prompt.cancel(chat.id)
+      }),
     15000,
   )
 }

@@ -317,7 +317,9 @@ function readCompactionPart(sessionID: SessionID) {
     .messages({ sessionID })
     .pipe(
       Effect.map((messages) =>
-        messages.flatMap((message) => message.parts).findLast((item): item is SessionV1.CompactionPart => item.type === "compaction"),
+        messages
+          .flatMap((message) => message.parts)
+          .findLast((item): item is SessionV1.CompactionPart => item.type === "compaction"),
       ),
     )
 }

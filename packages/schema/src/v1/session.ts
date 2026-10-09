@@ -246,17 +246,33 @@ export const SubtaskPart = Schema.Struct({
 }).annotate({ identifier: "SubtaskPart" })
 export type SubtaskPart = Types.DeepMutable<Schema.Schema.Type<typeof SubtaskPart>>
 
+const AssistantErrorSchema = Schema.Union([
+  AuthError.EffectSchema,
+  namedError("UnknownError", { message: Schema.String, ref: Schema.optional(Schema.String) }).EffectSchema,
+  OutputLengthError.EffectSchema,
+  AbortedError.EffectSchema,
+  StructuredOutputError.EffectSchema,
+  ContextOverflowError.EffectSchema,
+  ContentFilterError.EffectSchema,
+  APIError.EffectSchema,
+]).annotate({ discriminator: "name" })
+type AssistantError = Schema.Schema.Type<typeof AssistantErrorSchema>
+
 export const RetryPart = Schema.Struct({
   ...partBase,
   type: Schema.Literal("retry"),
   attempt: NonNegativeInt,
-  error: APIError.EffectSchema,
+  error: AssistantErrorSchema,
+  maxRetries: optional(NonNegativeInt),
+  disposition: optional(Schema.Literals(["completed", "exhausted", "stopped", "interrupted"])),
   time: Schema.Struct({
     created: NonNegativeInt,
+    scheduled: optional(NonNegativeInt),
+    started: optional(NonNegativeInt),
   }),
 }).annotate({ identifier: "RetryPart" })
 export type RetryPart = Omit<Types.DeepMutable<Schema.Schema.Type<typeof RetryPart>>, "error"> & {
-  error: APIError
+  error: AssistantError
 }
 
 export const StepStartPart = Schema.Struct({
@@ -431,18 +447,6 @@ export const PartUpdateInput = Schema.Union([
   CompactionPart,
 ]).annotate({ discriminator: "type", identifier: "PartUpdateInput" })
 export type PartUpdateInput = Types.DeepMutable<Schema.Schema.Type<typeof PartUpdateInput>>
-
-const AssistantErrorSchema = Schema.Union([
-  AuthError.EffectSchema,
-  namedError("UnknownError", { message: Schema.String, ref: Schema.optional(Schema.String) }).EffectSchema,
-  OutputLengthError.EffectSchema,
-  AbortedError.EffectSchema,
-  StructuredOutputError.EffectSchema,
-  ContextOverflowError.EffectSchema,
-  ContentFilterError.EffectSchema,
-  APIError.EffectSchema,
-]).annotate({ discriminator: "name" })
-type AssistantError = Schema.Schema.Type<typeof AssistantErrorSchema>
 
 export const TextPartInput = Schema.Struct({
   id: Schema.optional(PartID),

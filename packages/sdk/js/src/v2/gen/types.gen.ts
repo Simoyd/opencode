@@ -632,9 +632,21 @@ export type RetryPart = {
   messageID: string
   type: "retry"
   attempt: number
-  error: ApiError
+  error:
+    | ProviderAuthError
+    | UnknownError
+    | MessageOutputLengthError
+    | MessageAbortedError
+    | StructuredOutputError
+    | ContextOverflowError
+    | ContentFilterError
+    | ApiError
+  maxRetries?: number
+  disposition?: "completed" | "exhausted" | "stopped" | "interrupted"
   time: {
     created: number
+    scheduled?: number
+    started?: number
   }
 }
 

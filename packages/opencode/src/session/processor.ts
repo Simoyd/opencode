@@ -134,6 +134,7 @@ const layer = Layer.effect(
         reasoningMap: {},
       }
       let aborted = false
+      let retryPart: SessionV1.RetryPart | undefined
 
       const parse = (e: unknown) =>
         MessageV2.fromError(e, {
@@ -503,7 +504,7 @@ const layer = Layer.effect(
               sessionID: ctx.assistantMessage.sessionID,
               messageID: ctx.assistantMessage.id,
             }).pipe(Effect.provideService(Database.Service, database))
-            const recentParts = parts.slice(-DOOM_LOOP_THRESHOLD)
+            const recentParts = parts.filter((part) => part.type !== "retry").slice(-DOOM_LOOP_THRESHOLD)
 
             if (
               recentParts.length !== DOOM_LOOP_THRESHOLD ||
@@ -749,6 +750,24 @@ const layer = Layer.effect(
         return yield* Effect.void
       })
 
+      // Deltas are live-only: close complete content before a retry discards its trackers.
+      // Tools, snapshots, and the assistant lifetime belong to final cleanup, not this boundary.
+      const closeContent = Effect.fnUntraced(function* () {
+        if (ctx.currentText) {
+          const end = Date.now()
+          ctx.currentText.time = { start: ctx.currentText.time?.start ?? end, end }
+          yield* session.updatePart(ctx.currentText)
+          ctx.currentText = undefined
+        }
+        yield* Effect.forEach(Object.keys(ctx.reasoningMap), finishReasoning)
+      })
+
+      const finishRetry = Effect.fnUntraced(function* (disposition: NonNullable<SessionV1.RetryPart["disposition"]>) {
+        if (!retryPart) return
+        retryPart.disposition = disposition
+        yield* session.updatePart(retryPart)
+      })
+
       const cleanup = Effect.fn("SessionProcessor.cleanup")(function* () {
         ctx.toolcallsClosed = true
 
@@ -768,21 +787,10 @@ const layer = Layer.effect(
             ctx.snapshot = undefined
           }
 
-          if (ctx.currentText) {
-            const end = Date.now()
-            ctx.currentText.time = { start: ctx.currentText.time?.start ?? end, end }
-            yield* session.updatePart(ctx.currentText)
-            ctx.currentText = undefined
+          yield* closeContent()
+          if (retryPart && !retryPart.disposition) {
+            yield* finishRetry(ctx.assistantMessage.error ? "stopped" : "completed")
           }
-
-          for (const part of Object.values(ctx.reasoningMap)) {
-            const end = Date.now()
-            yield* session.updatePart({
-              ...part,
-              time: { start: part.time.start ?? end, end },
-            })
-          }
-          ctx.reasoningMap = {}
         }).pipe(Effect.exit)
         const tools = yield* cleanupToolCalls().pipe(Effect.exit)
         if (Exit.isFailure(parts)) return yield* Effect.failCause(parts.cause)
@@ -833,8 +841,10 @@ const layer = Layer.effect(
 
         return yield* Effect.gen(function* () {
           yield* Effect.gen(function* () {
-            ctx.currentText = undefined
-            ctx.reasoningMap = {}
+            if (retryPart && !retryPart.time.started) {
+              retryPart.time.started = Date.now()
+              yield* session.updatePart(retryPart)
+            }
             yield* status.set(ctx.sessionID, { type: "busy" })
             const stream = llm.stream({ ...streamInput, providerStarted })
 
@@ -844,14 +854,6 @@ const layer = Layer.effect(
               Stream.runDrain,
             )
           }).pipe(
-            Effect.onInterrupt(() =>
-              Effect.gen(function* () {
-                aborted = true
-                if (!ctx.assistantMessage.error) {
-                  yield* halt(new DOMException("Aborted", "AbortError"))
-                }
-              }),
-            ),
             Effect.catchCauseIf(
               (cause) => !Cause.hasInterruptsOnly(cause),
               (cause) => Effect.fail(Cause.squash(cause)),
@@ -860,18 +862,39 @@ const layer = Layer.effect(
               SessionRetry.policy({
                 provider: input.model.providerID,
                 parse,
-                set: (info) => {
-                  return status.set(ctx.sessionID, {
-                    type: "retry",
-                    attempt: info.attempt,
-                    message: info.message,
-                    action: info.action,
-                    next: info.next,
-                  })
-                },
+                stop: finishRetry,
+                set: (info) =>
+                  Effect.gen(function* () {
+                    yield* closeContent()
+                    retryPart = {
+                      id: PartID.ascending(),
+                      messageID: ctx.assistantMessage.id,
+                      sessionID: ctx.sessionID,
+                      type: "retry",
+                      attempt: info.attempt,
+                      maxRetries: info.maxRetries,
+                      error: info.error,
+                      time: { created: Date.now(), scheduled: info.next },
+                    }
+                    yield* session.updatePart(retryPart)
+                    yield* status.set(ctx.sessionID, {
+                      type: "retry",
+                      attempt: info.attempt,
+                      message: info.message,
+                      action: info.action,
+                      next: info.next,
+                    })
+                  }),
               }),
             ),
             Effect.catch(halt),
+            Effect.onInterrupt(() =>
+              Effect.gen(function* () {
+                aborted = true
+                yield* finishRetry("interrupted")
+                yield* halt(new DOMException("Aborted", "AbortError"))
+              }),
+            ),
             Effect.ensuring(cleanup()),
           )
 
