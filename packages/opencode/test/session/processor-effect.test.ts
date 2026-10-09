@@ -11,6 +11,7 @@ import z from "zod"
 import type { Agent } from "../../src/agent/agent"
 import { Provider } from "@/provider/provider"
 import { Question } from "@/question"
+import { Permission } from "@/permission"
 
 import { Session } from "@/session/session"
 import { LLM } from "../../src/session/llm"
@@ -175,6 +176,7 @@ const root = LayerNode.group([
   Database.node,
   EventV2Bridge.node,
   SessionStatus.node,
+  Permission.node,
   CrossSpawnSpawner.node,
 ])
 const replacements = [
@@ -467,6 +469,63 @@ const retryScenario = Effect.fn("test.retryScenario")(function* (dir: string) {
   const stored = MessageV2.get({ sessionID: chat.id, messageID: msg.id })
   return { process, stored, chat }
 })
+
+itProviderFacts.live("session.processor retry markers preserve the last three tool doom loop check", () =>
+  provideTmpdirInstance(
+    (dir) =>
+      Effect.gen(function* () {
+        const session = yield* Session.Service
+        const permission = yield* Permission.Service
+        const scenario = yield* retryScenario(dir)
+        const message = yield* scenario.stored
+        for (const index of [1, 2]) {
+          yield* session.updatePart({
+            id: PartID.ascending(),
+            sessionID: scenario.chat.id,
+            messageID: message.info.id,
+            type: "tool",
+            tool: "lookup",
+            callID: `prior-${index}`,
+            state: {
+              status: "completed",
+              input: { query: "weather" },
+              output: "sunny",
+              title: "Weather",
+              metadata: {},
+              time: { start: 1, end: 2 },
+            },
+          })
+          yield* session.updatePart({
+            id: PartID.ascending(),
+            sessionID: scenario.chat.id,
+            messageID: message.info.id,
+            type: "retry",
+            attempt: index,
+            maxRetries: 5,
+            error: { name: "UnknownError", data: { message: "service unavailable" } },
+            time: { created: 2, scheduled: 3, started: 3 },
+            disposition: "completed",
+          })
+        }
+        const run = yield* scenario.process.pipe(Effect.forkChild)
+        const request = yield* waitFor(
+          permission.list().pipe(Effect.map((items) => items.find((item) => item.permission === "doom_loop"))),
+          "retry marker hid repeated tools",
+        )
+        expect(request.patterns).toEqual(["lookup"])
+        yield* permission.reply({ requestID: request.id, reply: "once" })
+        expect(yield* Fiber.join(run)).toBe("continue")
+        const stored = yield* scenario.stored
+        expect(stored.parts.filter((part) => part.type === "retry")).toHaveLength(2)
+        expect(stored.parts.filter((part) => part.type === "tool").map((part) => part.callID)).toEqual([
+          "prior-1",
+          "prior-2",
+          "facts-call",
+        ])
+      }),
+    { config: { ...cfg, permission: { doom_loop: "ask" } } },
+  ),
+)
 
 for (const terminal of [503, 400]) {
   it.live(`session.processor persists policy disposition after six attempts ending with ${terminal}`, () =>

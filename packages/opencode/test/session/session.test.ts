@@ -367,6 +367,58 @@ describe("step-finish token propagation via event", () => {
 })
 
 describe("Session", () => {
+  it.instance("fork preserves retry boundary order and facts with remapped owners", () =>
+    Effect.gen(function* () {
+      const session = yield* SessionNs.Service
+      const lifecycle = yield* SessionLifecycle.Service
+      const created = yield* Effect.acquireRelease(session.create({}), (info) => remove(info.id).pipe(Effect.ignore))
+      const parent = lifecycleResult(created.id).info
+      yield* session.updateMessage(parent)
+      const message = yield* session.updateMessage({
+        id: MessageID.ascending(),
+        sessionID: created.id,
+        role: "assistant",
+        parentID: parent.id,
+        agent: "build",
+        mode: "build",
+        providerID: ProviderV2.ID.make("test"),
+        modelID: ModelV2.ID.make("test-model"),
+        path: { cwd: "/tmp", root: "/tmp" },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: parent.time.created + 1, completed: parent.time.created + 2 },
+        finish: "stop",
+      })
+      const parts: SessionV1.Part[] = [
+        { id: PartID.ascending(), sessionID: created.id, messageID: message.id, type: "text", text: "partial" },
+        {
+          id: PartID.ascending(),
+          sessionID: created.id,
+          messageID: message.id,
+          type: "retry",
+          attempt: 1,
+          maxRetries: 5,
+          error: { name: "UnknownError", data: { message: "service unavailable" } },
+          time: { created: 1, scheduled: 2, started: 3 },
+          disposition: "completed",
+        },
+        { id: PartID.ascending(), sessionID: created.id, messageID: message.id, type: "text", text: "recovered" },
+      ]
+      for (const part of parts) yield* session.updatePart(part)
+      const fork = yield* Effect.acquireRelease(lifecycle.fork({ sessionID: created.id }), (info) =>
+        remove(info.id).pipe(Effect.ignore),
+      )
+      const copied = yield* session.messages({ sessionID: fork.id })
+      expect(copied).toHaveLength(2)
+      expect(copied[1].info.role === "assistant" && copied[1].info.parentID).toBe(copied[0].info.id)
+      expect(copied[1].parts.map((part) => part.type)).toEqual(["text", "retry", "text"])
+      for (const [index, part] of copied[1].parts.entries()) {
+        expect(part.id).not.toBe(parts[index].id)
+        expect(part).toEqual({ ...parts[index], id: part.id, sessionID: fork.id, messageID: copied[1].info.id })
+      }
+    }),
+  )
+
   it.live("remove works without an instance", () =>
     Effect.gen(function* () {
       const session = yield* SessionNs.Service
