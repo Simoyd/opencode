@@ -20,7 +20,6 @@ import { EventV2Bridge } from "../../src/event-v2-bridge"
 import { SessionStatus } from "../../src/session/status"
 import { GlobalBus } from "../../src/bus/global"
 
-import type { Config } from "@/config/config"
 import { Session as SessionNs } from "@/session/session"
 import { errorMessage } from "../../src/util/error"
 import { TestLLMServer } from "../lib/llm-server"
