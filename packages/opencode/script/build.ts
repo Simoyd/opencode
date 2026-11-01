@@ -115,7 +115,8 @@ const allTargets: {
 
 const targets = singleFlag
   ? allTargets.filter((item) => {
-      if (item.os !== process.platform || item.arch !== process.arch) {
+      // Exclude other libc variants before admitting a baseline CPU target.
+      if (item.os !== process.platform || item.arch !== process.arch || item.abi !== undefined) {
         return false
       }
 
@@ -123,11 +124,6 @@ const targets = singleFlag
       // Baseline binaries require additional Bun artifacts and can be flaky to download.
       if (item.avx2 === false) {
         return baselineFlag
-      }
-
-      // also skip abi-specific builds for the same reason
-      if (item.abi !== undefined) {
-        return false
       }
 
       return true
