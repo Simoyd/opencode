@@ -1,9 +1,8 @@
-export * as ServerEvent from "./server-event"
+export * as ServerEvent from "./server-event.js"
 
-import { Event } from "./event"
+import { Event } from "./event.js"
 
-export const Connected = Event.defineEmpty({ type: "server.connected" })
-export const Heartbeat = Event.defineEmpty({ type: "server.heartbeat" })
-export const Disposed = Event.defineEmpty({ type: "global.disposed" })
+export const Connected = Event.ephemeral({ type: "server.connected", schema: {} })
+export const Disposed = Event.ephemeral({ type: "global.disposed", schema: {} })
 
-export const Definitions = Event.inventory(Connected, Heartbeat, Disposed)
+export const Definitions = Event.inventory(Connected, Disposed)

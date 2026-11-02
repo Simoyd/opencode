@@ -1,26 +1,15 @@
-export * as ConfigMarkdown from "./markdown"
+export * as ConfigMarkdown from "./markdown.js"
 
 import matter from "gray-matter"
-
-type MatterWithCache = typeof matter & {
-  cache?: Record<string, ReturnType<typeof matter>>
-}
-
-const matterWithCache = matter as MatterWithCache
-
-function cacheKey(content: string) {
-  return content.charCodeAt(0) === 0xfeff ? content.slice(1) : content
-}
-
 export function parse(content: string) {
+  // Passing options bypasses gray-matter's module-global content cache, which
+  // it populates before parsing: a failed YAML parse poisons the entry and
+  // every later parse of the same content replays it without throwing, so the
+  // sanitize fallback below never runs. Upstream: jonschlinkert/gray-matter#166.
   try {
-    return matter(content)
+    return matter(content, {})
   } catch {
-    const key = cacheKey(content)
-    delete matterWithCache.cache?.[key]
-    const parsed = matter(sanitize(content), {})
-    if (matterWithCache.cache) matterWithCache.cache[key] = parsed
-    return parsed
+    return matter(sanitize(content), {})
   }
 }
 
