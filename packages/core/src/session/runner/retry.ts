@@ -35,7 +35,7 @@ export const policy = (sessionID: SessionSchema.ID) =>
     return (input: Input) =>
       Effect.gen(function* () {
         const next = yield* decide(input)
-        if (!next) return { retry: false as const }
+        if (!next) return { retry: false as const, ...(input.retry ? { exhausted: true } : {}) }
         const event: PluginHooks.Domains["session"]["retry"] = {
           sessionID,
           agent: input.agent,
@@ -45,7 +45,7 @@ export const policy = (sessionID: SessionSchema.ID) =>
           decision: next.retry ? { retry: true, delay: next.delay } : { retry: false },
         }
         yield* input.hook(event)
-        if (!event.decision.retry) return event.decision
+        if (!event.decision.retry) return { retry: false as const, ...(next.exhausted ? { exhausted: true } : {}) }
         const normalized =
           Number.isFinite(event.decision.delay) && event.decision.delay >= 0
             ? Math.ceil(event.decision.delay)
@@ -56,7 +56,34 @@ export const policy = (sessionID: SessionSchema.ID) =>
 
 export const make = (bus: Bus.Interface, sessionID: SessionSchema.ID) =>
   Effect.gen(function* () {
-    const decide = yield* policy(sessionID)
+    const policyDecision = yield* policy(sessionID)
+    let exhausted = false
+    let pending: { assistantMessageID: SessionMessage.ID; attempt: number } | undefined
+    const decide = (input: Input) => policyDecision(input).pipe(
+      Effect.tap((decision) => Effect.sync(() => {
+        exhausted = !decision.retry && decision.exhausted === true
+      })),
+    )
+    const settle = (disposition: typeof SessionMessage.RetryDisposition.Type) =>
+      Effect.gen(function* () {
+        if (!pending) return
+        yield* bus.publish(SessionEvent.RetryChanged, {
+          sessionID,
+          ...pending,
+          disposition: disposition === "failed" && exhausted ? "exhausted" : disposition,
+        })
+        pending = undefined
+      })
+    const start = (nextMessageID: SessionMessage.ID) =>
+      Effect.gen(function* () {
+        if (!pending) return
+        yield* bus.publish(SessionEvent.RetryChanged, {
+          sessionID,
+          ...pending,
+          nextMessageID,
+          started: yield* Clock.currentTimeMillis,
+        })
+      })
     const wait = (input: {
       readonly decision: Decision
       readonly assistantMessageID: SessionMessage.ID
@@ -70,9 +97,11 @@ export const make = (bus: Bus.Interface, sessionID: SessionSchema.ID) =>
           attempt: input.decision.attempt,
           at: scheduled + input.decision.delay,
           error: input.error,
+          experimental: { budget: ModelRetry.RETRY_BUDGET },
         })
+        pending = { assistantMessageID: input.assistantMessageID, attempt: input.decision.attempt }
         const remaining = Math.max(0, scheduled + input.decision.delay - (yield* Clock.currentTimeMillis))
         yield* Effect.sleep(Duration.millis(remaining))
       })
-    return { decide, wait }
+    return { decide, wait, start, settle }
   })

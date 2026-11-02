@@ -11,8 +11,12 @@ import { Instructions } from "../instructions/index.js"
 import { InstructionState } from "./instruction-state.js"
 import { SessionBlob } from "./blob.js"
 import { SessionRecentText } from "./recent-text.js"
-import { SessionMessageTable, SessionPartTable } from "./sql.js"
+import { SessionInboxTable, SessionMessageTable, SessionPartTable, SessionTable } from "./sql.js"
 import { SessionStored } from "./stored.js"
+import { SessionTranscript } from "@opencode/schema/session-transcript"
+import { Bus } from "../bus.js"
+import { SessionInbox } from "./inbox.js"
+import { fromRow } from "./info.js"
 
 type DatabaseService = Database.Interface["db"]
 
@@ -359,6 +363,81 @@ export const firstUserMessage = Effect.fn("SessionHistory.firstUserMessage")(fun
     .get()
     .pipe(Effect.orDie)
   return row && Schema.is(Schema.String)(row.text) ? { id: row.id, text: row.text } : undefined
+})
+
+/** One SQLite read transaction owns the seam, descriptors and native event watermark. */
+export const transcript = Effect.fn("SessionHistory.transcript")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  regionID?: SessionMessage.ID,
+): Effect.fn.Return<SessionTranscript.View | SessionTranscript.Body | undefined> {
+  return yield* db.transaction(() =>
+    Effect.gen(function* () {
+      const session = yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
+      if (!session) return undefined
+      const through = yield* Bus.latestSequence(db, sessionID)
+      const revertID = session.revert && "messageID" in session.revert ? session.revert.messageID : undefined
+      const revert = revertID
+        ? yield* db.select({ seq: SessionMessageTable.seq }).from(SessionMessageTable)
+            .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, revertID)))
+            .get().pipe(Effect.orDie)
+        : undefined
+      const visible = and(
+        eq(SessionMessageTable.session_id, sessionID),
+        revert ? lt(SessionMessageTable.seq, revert.seq) : undefined,
+      )
+      // Only the descriptor preview is limited (240 Unicode characters); selected bodies retain the full summary.
+      // This query never materializes archived bodies or provider replay windows.
+      const checkpoints = yield* db.select({
+        id: SessionMessageTable.id,
+        seq: SessionMessageTable.seq,
+        created: SessionMessageTable.time_created,
+        summaryPreview: sql<string>`substr(json_extract(${SessionMessageTable.data}, '$.summary'), 1, 240)`,
+      }).from(SessionMessageTable).where(and(
+        visible,
+        eq(SessionMessageTable.type, "compaction"),
+        sql`json_extract(${SessionMessageTable.data}, '$.status') = 'completed'`,
+      )).orderBy(asc(SessionMessageTable.seq)).all().pipe(Effect.orDie)
+      const regions: SessionTranscript.Region[] = []
+      for (const [index, checkpoint] of checkpoints.entries()) {
+        const previous = checkpoints[index - 1]
+        const range = and(
+          visible,
+          previous ? sql`${SessionMessageTable.seq} > ${previous.seq}` : undefined,
+          lt(SessionMessageTable.seq, checkpoint.seq),
+        )
+        const first = yield* db.select({ id: SessionMessageTable.id, created: SessionMessageTable.time_created })
+          .from(SessionMessageTable).where(range).orderBy(asc(SessionMessageTable.seq)).limit(1).get().pipe(Effect.orDie)
+        const count = yield* db.select({ value: sql<number>`count(*)` }).from(SessionMessageTable).where(range).get().pipe(Effect.orDie)
+        regions.push({
+          ...checkpoint,
+          startID: first?.id ?? checkpoint.id,
+          startCreated: first?.created ?? checkpoint.created,
+          count: (count?.value ?? 0) + 1,
+          precedingID: previous?.id,
+          summaryPreview: checkpoint.summaryPreview ?? "",
+        })
+      }
+      const selected = regionID ? regions.find((region) => region.id === regionID) : undefined
+      if (regionID && !selected) return undefined
+      const previous = selected ? checkpoints[regions.indexOf(selected) - 1] : checkpoints.at(-1)
+      const lower = previous
+        ? selected ? gte(SessionMessageTable.seq, previous.seq) : sql`${SessionMessageTable.seq} > ${previous.seq}`
+        : undefined
+      const rows = yield* db.select().from(SessionMessageTable).where(and(
+        visible, lower, selected ? sql`${SessionMessageTable.seq} <= ${selected.seq}` : undefined,
+      )).orderBy(asc(SessionMessageTable.seq)).all().pipe(Effect.orDie)
+      const messages = yield* decodeMessageRows(db, rows)
+      const entries = messages.map((message, index) => ({ seq: rows[index].seq, message }))
+      if (selected) return { through, region: selected, entries } satisfies SessionTranscript.Body
+      const pending = new Map((yield* SessionInbox.list(db, sessionID)).map((item) => [item.id, item]))
+      const inboxRows = yield* db.select({ id: SessionInboxTable.id, seq: SessionInboxTable.enqueued_seq })
+        .from(SessionInboxTable).where(eq(SessionInboxTable.session_id, sessionID))
+        .orderBy(asc(SessionInboxTable.enqueued_seq)).all().pipe(Effect.orDie)
+      const inbox = inboxRows.map((row) => ({ seq: row.seq, item: pending.get(row.id)! }))
+      return { through, session: fromRow(session), inbox, regions, current: entries } satisfies SessionTranscript.View
+    }),
+  ).pipe(Effect.orDie)
 })
 
 export * as SessionHistory from "./history.js"

@@ -577,6 +577,49 @@ export type ExperimentalSessionWaitOperation<E = never> = (
   input: ExperimentalSessionWaitInput,
 ) => Effect.Effect<ExperimentalSessionWaitOutput, E>
 
+export type ExperimentalSessionTranscriptInput = { readonly sessionID: Session.ID }
+export type ExperimentalSessionTranscriptOutput = {
+  readonly through: number
+  readonly session: Session.Info
+  readonly inbox: ReadonlyArray<{ readonly seq: number; readonly item: SessionInbox.Info }>
+  readonly regions: ReadonlyArray<{
+    readonly id: SessionMessage.ID
+    readonly seq: number
+    readonly created: number
+    readonly startID: SessionMessage.ID
+    readonly startCreated: number
+    readonly count: number
+    readonly summaryPreview: string
+    readonly precedingID?: SessionMessage.ID | undefined
+  }>
+  readonly current: ReadonlyArray<{ readonly seq: number; readonly message: SessionMessage.Info }>
+}
+export type ExperimentalSessionTranscriptOperation<E = never> = (
+  input: ExperimentalSessionTranscriptInput,
+) => Effect.Effect<ExperimentalSessionTranscriptOutput, E>
+
+export type ExperimentalSessionTranscriptRegionInput = {
+  readonly sessionID: Session.ID
+  readonly messageID: SessionMessage.ID
+}
+export type ExperimentalSessionTranscriptRegionOutput = {
+  readonly through: number
+  readonly region: {
+    readonly id: SessionMessage.ID
+    readonly seq: number
+    readonly created: number
+    readonly startID: SessionMessage.ID
+    readonly startCreated: number
+    readonly count: number
+    readonly summaryPreview: string
+    readonly precedingID?: SessionMessage.ID | undefined
+  }
+  readonly entries: ReadonlyArray<{ readonly seq: number; readonly message: SessionMessage.Info }>
+}
+export type ExperimentalSessionTranscriptRegionOperation<E = never> = (
+  input: ExperimentalSessionTranscriptRegionInput,
+) => Effect.Effect<ExperimentalSessionTranscriptRegionOutput, E>
+
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: Session.ID }
 export type ExperimentalSessionInstructionsEntryListOutput = ReadonlyArray<InstructionEntry.Info>
 export type ExperimentalSessionInstructionsEntryListOperation<E = never> = (
@@ -1270,6 +1313,25 @@ export type ExperimentalSessionLogOutput =
               readonly response?: { readonly body: string } | undefined
               readonly retryAfterMs?: number | undefined
             }
+            readonly experimental?: { readonly budget: number } | undefined
+          }
+        }
+      | {
+          readonly id: Event.ID
+          readonly created: number
+          readonly metadata?: { readonly [x: string]: unknown } | undefined
+          readonly type: "session.retry.changed"
+          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
+          readonly location?:
+            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
+            | undefined
+          readonly data: {
+            readonly sessionID: Session.ID
+            readonly assistantMessageID: SessionMessage.ID
+            readonly attempt: number
+            readonly started?: number | undefined
+            readonly nextMessageID?: SessionMessage.ID | undefined
+            readonly disposition?: "completed" | "failed" | "exhausted" | "stopped" | "interrupted" | undefined
           }
         }
       | {
@@ -1425,6 +1487,8 @@ export interface ExperimentalSessionApi<E = never> {
   readonly export: ExperimentalSessionExportOperation<E>
   readonly skill: ExperimentalSessionSkillOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
+  readonly transcript: ExperimentalSessionTranscriptOperation<E>
+  readonly transcriptRegion: ExperimentalSessionTranscriptRegionOperation<E>
   readonly instructions: {
     readonly entry: {
       readonly list: ExperimentalSessionInstructionsEntryListOperation<E>
@@ -2099,6 +2163,7 @@ export type EventSubscribeInput = {
         | "session.tool.success"
         | "session.tool.failed"
         | "session.retry.scheduled"
+        | "session.retry.changed"
         | "session.compaction.started"
         | "session.compaction.delta"
         | "session.compaction.ended"

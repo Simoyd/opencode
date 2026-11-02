@@ -24,6 +24,7 @@ import {
   MessageNotFoundError,
   ServiceUnavailableError,
   SessionBusyError,
+  SessionNotFoundError,
   SkillNotFoundError,
 } from "@opencode/protocol/errors"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -64,6 +65,18 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       )
 
     return handlers
+      .handle("session.transcript", Effect.fn(function* (ctx) {
+        yield* requireSession(ctx.params.sessionID)
+        const data = yield* session.transcript(ctx.params.sessionID)
+        if (!data || !("current" in data)) return yield* new SessionNotFoundError({ sessionID: ctx.params.sessionID, message: "Session not found" })
+        return { data }
+      }))
+      .handle("session.transcriptRegion", Effect.fn(function* (ctx) {
+        yield* requireSession(ctx.params.sessionID)
+        const data = yield* session.transcript(ctx.params.sessionID, ctx.params.messageID)
+        if (!data || !("entries" in data)) return yield* new MessageNotFoundError({ sessionID: ctx.params.sessionID, messageID: ctx.params.messageID, message: "Compaction region not found" })
+        return { data }
+      }))
       .handle(
         "session.list",
         Effect.fn(function* (ctx) {

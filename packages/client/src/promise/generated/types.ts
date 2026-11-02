@@ -448,6 +448,17 @@ export type SessionMessageCompactionRunning = {
   summary: string
 }
 
+export type SessionTranscriptRegion = {
+  id: SessionMessageID
+  seq: number
+  created: number | "Infinity" | "-Infinity" | "NaN"
+  startID: SessionMessageID
+  startCreated: number | "Infinity" | "-Infinity" | "NaN"
+  count: number
+  summaryPreview: string
+  precedingID?: SessionMessageID
+}
+
 export type UsageLimitsBudgetModel = { providerID: ProviderID; modelID: string; name: string; spent?: MoneyUSD }
 
 export type FileSystemEntry = { path: RelativePath; type: "file" | "directory" }
@@ -563,6 +574,19 @@ export type SessionMessageAssistantReasoning = {
 export type ToolContent = ToolTextContent | ToolFileContent
 
 export type SessionMessageAssistantRetry = { attempt: number; at: number; error: SessionStructuredError }
+
+export type SessionMessageRetryHistory = {
+  id: string
+  contentIndex: number
+  attempt: number
+  budget: number
+  scheduled: number
+  at: number
+  error: SessionStructuredError
+  started?: number
+  nextMessageID?: SessionMessageID
+  disposition?: "completed" | "failed" | "exhausted" | "stopped" | "interrupted"
+}
 
 export type SessionMessageCompactionFailed = {
   type: "compaction"
@@ -1525,6 +1549,24 @@ export type SessionRetryScheduled = {
     attempt: number
     at: number
     error: SessionStructuredError
+    experimental?: { budget: number }
+  }
+}
+
+export type SessionRetryChanged = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.retry.changed"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: {
+    sessionID: SessionID
+    assistantMessageID: SessionMessageID
+    attempt: number
+    started?: number
+    nextMessageID?: SessionMessageID
+    disposition?: "completed" | "failed" | "exhausted" | "stopped" | "interrupted"
   }
 }
 
@@ -2651,6 +2693,7 @@ export type SessionMessageAssistant = {
   tokens?: TokenUsageInfo
   error?: SessionStructuredError
   retry?: SessionMessageAssistantRetry
+  experimental?: { retryHistory?: Array<SessionMessageRetryHistory> }
 }
 
 export type FormInfo = { id: FormID; sessionID: string; title: string; metadata?: FormMetadata; fields: FormFields }
@@ -2730,6 +2773,20 @@ export type FormCreated = {
 
 export type SessionTransferData = { info: SessionInfo; messages: Array<SessionMessageInfo> }
 
+export type SessionTranscriptView = {
+  through: number
+  session: SessionInfo
+  inbox: Array<{ seq: number; item: SessionInboxInfo }>
+  regions: Array<SessionTranscriptRegion>
+  current: Array<{ seq: number; message: SessionMessageInfo }>
+}
+
+export type SessionTranscriptBody = {
+  through: number
+  region: SessionTranscriptRegion
+  entries: Array<{ seq: number; message: SessionMessageInfo }>
+}
+
 export type SessionMessagesResponse = {
   data: Array<SessionMessageInfo>
   cursor: { previous?: string | null; next?: string | null }
@@ -2783,6 +2840,7 @@ export type SessionEventDurable =
   | SessionToolSuccess
   | SessionToolFailed
   | SessionRetryScheduled
+  | SessionRetryChanged
   | SessionCompactionStarted
   | SessionCompactionEnded
   | SessionCompactionFailed
@@ -2845,6 +2903,7 @@ export type V2Event =
   | SessionToolSuccess
   | SessionToolFailed
   | SessionRetryScheduled
+  | SessionRetryChanged
   | SessionCompactionStarted
   | SessionCompactionDelta
   | SessionCompactionEnded
@@ -3820,6 +3879,14 @@ export type ExperimentalSessionWaitInput = { readonly sessionID: string }
 
 export type ExperimentalSessionWaitOutput = void
 
+export type ExperimentalSessionTranscriptInput = { readonly sessionID: string }
+
+export type ExperimentalSessionTranscriptOutput = { data: SessionTranscriptView }["data"]
+
+export type ExperimentalSessionTranscriptRegionInput = { readonly sessionID: string; readonly messageID: string }
+
+export type ExperimentalSessionTranscriptRegionOutput = { data: SessionTranscriptBody }["data"]
+
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: string }
 
 export type ExperimentalSessionInstructionsEntryListOutput = { data: Array<InstructionEntryInfo> }["data"]
@@ -4335,6 +4402,7 @@ export type EventSubscribeInput = {
         | "session.tool.success"
         | "session.tool.failed"
         | "session.retry.scheduled"
+        | "session.retry.changed"
         | "session.compaction.started"
         | "session.compaction.delta"
         | "session.compaction.ended"

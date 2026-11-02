@@ -52,18 +52,25 @@ import { Workspace } from "@opencode/schema/workspace"
 import { Effect, Schema } from "effect"
 import { fileURLToPath } from "url"
 
-const promiseContract = compile(ClientApi, {
+// These endpoints were born experimental; they have no former stable SDK path to preserve.
+const withoutTranscriptAliases = (contract: ReturnType<typeof compile>) => ({
+  ...contract,
+  aliases: contract.aliases?.filter((alias) =>
+    alias.endpoint.endpoint.identifier !== "session.transcript" && alias.endpoint.endpoint.identifier !== "session.transcriptRegion"),
+})
+
+const promiseContract = withoutTranscriptAliases(compile(ClientApi, {
   groupNames,
   omitEndpoints: promiseOmitEndpoints,
   namespace: clientNamespace,
   aliases: true,
-})
-const effectContract = compile(ClientApi, {
+}))
+const effectContract = withoutTranscriptAliases(compile(ClientApi, {
   groupNames,
   omitEndpoints: effectOmitEndpoints,
   namespace: clientNamespace,
   aliases: true,
-})
+}))
 const effectTypeReferences = [
   ...namespaceTypes("Agent", "@opencode/schema/agent", Agent),
   ...namespaceTypes("Artifact", "@opencode/schema/artifact", Artifact),

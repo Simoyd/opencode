@@ -101,6 +101,10 @@ import type {
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
+  ExperimentalSessionTranscriptInput,
+  ExperimentalSessionTranscriptOutput,
+  ExperimentalSessionTranscriptRegionInput,
+  ExperimentalSessionTranscriptRegionOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -839,6 +843,26 @@ const EndpointExperimentalSessionWait = (raw: RawClient["server.session"]) => (i
     raw["session.wait"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointExperimentalSessionTranscript =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionTranscriptInput) =>
+    preserveEffect<ExperimentalSessionTranscriptOutput>()(
+      raw["session.transcript"]({ params: { sessionID: input["sessionID"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalSessionTranscriptRegion =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionTranscriptRegionInput) =>
+    preserveEffect<ExperimentalSessionTranscriptRegionOutput>()(
+      raw["session.transcriptRegion"]({
+        params: { sessionID: input["sessionID"], messageID: input["messageID"] },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalSessionInstructionsEntryList =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionInstructionsEntryListInput) =>
     preserveEffect<ExperimentalSessionInstructionsEntryListOutput>()(
@@ -884,6 +908,8 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   export: EndpointExperimentalSessionExport(raw),
   skill: EndpointExperimentalSessionSkill(raw),
   wait: EndpointExperimentalSessionWait(raw),
+  transcript: EndpointExperimentalSessionTranscript(raw),
+  transcriptRegion: EndpointExperimentalSessionTranscriptRegion(raw),
   instructions: {
     entry: {
       list: EndpointExperimentalSessionInstructionsEntryList(raw),

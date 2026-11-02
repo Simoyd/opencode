@@ -580,9 +580,24 @@ export const RetryScheduled = Event.durable({
     attempt: PositiveInt,
     at: NonNegativeInt,
     error: SessionError.Error,
+    experimental: Schema.Struct({ budget: PositiveInt }).pipe(optional),
   },
 })
 export type RetryScheduled = typeof RetryScheduled.Type
+
+/** Irreducible retry dispatch/settlement facts; output remains in the original assistant rows. */
+export const RetryChanged = Event.durable({
+  type: "session.retry.changed",
+  ...options,
+  schema: {
+    ...Base,
+    assistantMessageID: SessionMessage.ID,
+    attempt: PositiveInt,
+    started: NonNegativeInt.pipe(optional),
+    nextMessageID: SessionMessage.ID.pipe(optional),
+    disposition: SessionMessage.RetryDisposition.pipe(optional),
+  },
+})
 
 export namespace Compaction {
   export const Started = Event.durable({
@@ -696,6 +711,7 @@ export const Definitions = Event.inventory(
   Tool.Success,
   Tool.Failed,
   RetryScheduled,
+  RetryChanged,
   Compaction.Started,
   Compaction.Delta,
   Compaction.Ended,

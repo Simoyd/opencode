@@ -95,6 +95,10 @@ import type {
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
+  ExperimentalSessionTranscriptInput,
+  ExperimentalSessionTranscriptOutput,
+  ExperimentalSessionTranscriptRegionInput,
+  ExperimentalSessionTranscriptRegionOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -1117,6 +1121,28 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        transcript: (input: ExperimentalSessionTranscriptInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionTranscriptOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/transcript`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        transcriptRegion: (input: ExperimentalSessionTranscriptRegionInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionTranscriptRegionOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/transcript/${encodeURIComponent(input.messageID)}`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
         instructions: {
           entry: {
             list: (input: ExperimentalSessionInstructionsEntryListInput, requestOptions?: RequestOptions) =>

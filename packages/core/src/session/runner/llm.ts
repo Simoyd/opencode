@@ -234,6 +234,7 @@ const layer = Layer.effect(
       let initial: SessionContext.Loaded | undefined = first
       let recoverOverflow = true
       let recoverContinuation = true
+      return yield* Effect.gen(function* () {
       while (true) {
         // Reuse boundary preparation once; retries refresh context without delivering more input.
         const loaded = initial ?? (yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load)))
@@ -280,6 +281,7 @@ const layer = Layer.effect(
               executeTool: prepared.executeTool,
             })),
           )
+        yield* retry.start(assistantMessageID)
         const outcome = yield* steps.attempt({
           isLocationClosed: lifecycle.isClosed,
           sessionID,
@@ -309,6 +311,7 @@ const layer = Layer.effect(
               : Effect.succeed(false),
           ),
         })
+        yield* retry.settle(outcome._tag === "Completed" || outcome._tag === "OutputLimit" ? "completed" : "failed")
         const completed = yield* SessionStep.Outcome.$match(outcome, {
           Completed: Effect.fnUntraced(function* (outcome) {
             // The Session is about to go idle, which leaves the background summary time to finish.
@@ -374,6 +377,8 @@ const layer = Layer.effect(
         })
         if (completed !== undefined) return completed
       }
+      }).pipe(Effect.onExit((exit) => retry.settle(Exit.isFailure(exit)
+        ? Exit.hasInterrupts(exit) ? "interrupted" : "failed" : "stopped")))
     })
 
     const settleStaleCompactions = Effect.fn("SessionRunner.settleStaleCompactions")(function* (

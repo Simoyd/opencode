@@ -217,6 +217,21 @@ export const AssistantRetry = Schema.Struct({
   error: SessionError.Error,
 }).annotate({ identifier: "Session.Message.Assistant.Retry" })
 
+export const RetryDisposition = Schema.Literals(["completed", "failed", "exhausted", "stopped", "interrupted"])
+export interface RetryHistory extends Schema.Schema.Type<typeof RetryHistory> {}
+export const RetryHistory = Schema.Struct({
+  id: Schema.String,
+  /** Insertion boundary in canonical assistant content, not a second copy of the output. */
+  contentIndex: Schema.Int,
+  attempt: PositiveInt,
+  budget: PositiveInt,
+  scheduled: DateTimeUtcFromMillis,
+  at: DateTimeUtcFromMillis,
+  error: SessionError.Error,
+  started: DateTimeUtcFromMillis.pipe(optional),
+  nextMessageID: ID.pipe(optional),
+  disposition: RetryDisposition.pipe(optional),
+}).annotate({ identifier: "Session.Message.RetryHistory" })
 export interface Assistant extends Schema.Schema.Type<typeof Assistant> {}
 export const Assistant = Schema.Struct({
   ...Base,
@@ -237,6 +252,7 @@ export const Assistant = Schema.Struct({
   tokens: TokenUsage.Info.pipe(optional),
   error: SessionError.Error.pipe(optional),
   retry: AssistantRetry.pipe(optional),
+  experimental: Schema.Struct({ retryHistory: Schema.Array(RetryHistory).pipe(optional) }).pipe(optional),
   time: Schema.Struct({
     created: DateTimeUtcFromMillis,
     /** When the provider response body ended, before tool settlement. */

@@ -37,6 +37,7 @@ import { EventLog } from "@opencode/schema/event-log"
 import { FileDiff } from "@opencode/schema/file-diff"
 import { Form } from "@opencode/schema/form"
 import { PublicSessionMessage } from "./message.js"
+import { SessionTranscript } from "@opencode/schema/session-transcript"
 
 const SessionActive = Schema.Struct({
   type: Schema.Literal("running"),
@@ -68,6 +69,15 @@ const PublicInboxInfo = Schema.Union([
   SessionInbox.Compaction,
   PublicMove,
 ]).annotate({ identifier: "Session.Inbox.Info" })
+
+const PublicTranscriptEntry = Schema.Struct({ seq: Schema.Int, message: PublicSessionMessage })
+const PublicTranscriptView = Schema.Struct({
+  ...SessionTranscript.View.fields, session: PublicSessionInfo, inbox: Schema.Array(Schema.Struct({ seq: Schema.Int, item: PublicInboxInfo })),
+  current: Schema.Array(PublicTranscriptEntry),
+}).annotate({ identifier: "Session.Transcript.View" })
+const PublicTranscriptBody = Schema.Struct({
+  ...SessionTranscript.Body.fields, entries: Schema.Array(PublicTranscriptEntry),
+}).annotate({ identifier: "Session.Transcript.Body" })
 
 /** Experimental: the `session.inbox.list` response for clients that opt into `experimental-media-uri`. */
 export const SessionMediaInboxResponse = Schema.Struct({
@@ -514,6 +524,24 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           description: "Retrieve the active context messages for a session (all messages after the last compaction).",
         }),
       ),
+    )
+    .add(
+      HttpApiEndpoint.get("session.transcript", "/api/experimental/session/:sessionID/transcript", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({ data: PublicTranscriptView }),
+        error: SessionNotFoundError,
+      }).annotateMerge(OpenApi.annotations({
+        identifier: "experimental.session.transcript",
+        description: "Experimental: may change without compatibility guarantees. Atomic current transcript and body-free compaction descriptors in canonical sequence order.",
+      })),
+      HttpApiEndpoint.get("session.transcriptRegion", "/api/experimental/session/:sessionID/transcript/:messageID", {
+        params: { sessionID: Session.ID, messageID: SessionMessage.ID },
+        success: Schema.Struct({ data: PublicTranscriptBody }),
+        error: [SessionNotFoundError, MessageNotFoundError],
+      }).annotateMerge(OpenApi.annotations({
+        identifier: "experimental.session.transcriptRegion",
+        description: "Experimental: may change without compatibility guarantees. Complete canonical rows through one completed compaction, bounded by its predecessor; reverted regions are unavailable.",
+      })),
     )
     .add(
       HttpApiEndpoint.get("session.diff", "/api/session/:sessionID/diff", {

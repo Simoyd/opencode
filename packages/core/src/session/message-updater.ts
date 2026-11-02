@@ -410,8 +410,27 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
             at: DateTime.makeUnsafe(event.data.at),
             error: castDraft(event.data.error),
           }
+          if (event.data.experimental) {
+            draft.experimental ??= {}
+            draft.experimental.retryHistory ??= []
+            draft.experimental.retryHistory.push({
+              id: event.id, contentIndex: draft.content.length, attempt: event.data.attempt,
+              budget: event.data.experimental.budget, scheduled: created, at: DateTime.makeUnsafe(event.data.at),
+              error: castDraft(event.data.error),
+            })
+          }
         })
       },
+      "session.retry.changed": (event) => updateOwnedAssistant(event.data.assistantMessageID, (draft) => {
+        const retry = draft.experimental?.retryHistory?.findLast((item) => item.attempt === event.data.attempt)
+        if (!retry) return
+        if (event.data.started !== undefined) retry.started = DateTime.makeUnsafe(event.data.started)
+        if (event.data.nextMessageID !== undefined) retry.nextMessageID = event.data.nextMessageID
+        if (event.data.disposition !== undefined) {
+          retry.disposition = event.data.disposition
+          draft.retry = undefined
+        }
+      }),
       "session.compaction.started": (event) =>
         adapter.appendMessage(
           SessionMessage.CompactionRunning.make({

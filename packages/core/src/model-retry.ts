@@ -22,9 +22,10 @@ const retryAfter = (input: Input) => {
 // Exponential from 2s capped at 10s per gap, for 10 retries: 2, 4, 8, then 10 × 7, about 84s of
 // waiting when every attempt fails (67–101s with jitter). `min` takes the faster schedule, so the
 // cap applies per gap; `max` with `recurs` bounds the count.
+export const RETRY_BUDGET = 10
 const schedule = Schedule.max([
   Schedule.min([Schedule.exponential("2 seconds"), Schedule.spaced("10 seconds")]),
-  Schedule.recurs(10),
+  Schedule.recurs(RETRY_BUDGET),
 ]).pipe(
   Schedule.jittered,
   Schedule.setInputType<Input>(),
@@ -55,6 +56,7 @@ export const policy = Effect.gen(function* () {
         attempt,
         delay: Math.ceil(Duration.toMillis(duration)),
         retry: input.retry && timeouts <= MAX_TIMEOUT_RETRIES,
+        exhausted: input.retry && timeouts > MAX_TIMEOUT_RETRIES,
       }
     })
 })
