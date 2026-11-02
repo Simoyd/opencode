@@ -26,6 +26,7 @@ import { AbsolutePath, RelativePath } from "../schema.js"
 import type { SessionSchema } from "./schema.js"
 import { SessionHistory } from "./history.js"
 import { ProjectTable } from "../project/sql.js"
+import { SessionContextInput } from "./context-input.js"
 
 type DatabaseService = Database.Interface["db"]
 type MessageEvent = Exclude<
@@ -513,6 +514,13 @@ function projectIdle(
   return Effect.gen(function* () {
     yield* run(db, event)
     if (event.type === SessionEvent.Execution.Interrupted.type && event.data.reason === "shutdown") return
+    // A pre-provider failure/cancel must not strand a claim on an old delivered manual prompt.
+    // Pending inbox work still owns its claim; cancellation of that item releases it separately.
+    const inbox = yield* db.select({ id: SessionInboxTable.id }).from(SessionInboxTable)
+      .where(eq(SessionInboxTable.session_id, event.data.sessionID)).all().pipe(Effect.orDie)
+    const pending = new Set(inbox.map((item) => item.id))
+    yield* SessionContextInput.update(db, event.data.sessionID, (items) => items.map((item) =>
+      item.promptID && !pending.has(item.promptID) ? { id: item.id, text: item.text, label: item.label } : item))
     const time = event.created
     const outcome =
       event.type === SessionEvent.Execution.Succeeded.type
@@ -766,6 +774,9 @@ const layer = Layer.effectDiscard(
           item: event.data.item,
           timeCreated: event.created,
         })
+        if (event.data.item.type === "user" && event.data.item.payload.experimental?.consumeContext)
+          yield* SessionContextInput.update(db, event.data.sessionID, (items) => items.map((item) =>
+            item.promptID ? item : { ...item, promptID: event.data.inboxID }))
         yield* db
           .update(SessionTable)
           .set({ time_updated: event.created })
@@ -774,12 +785,24 @@ const layer = Layer.effectDiscard(
           .pipe(Effect.orDie)
       }),
     )
-    yield* bus.project(SessionEvent.InboxCancelled, (event) =>
-      SessionInbox.projectCancelled(db, {
+    yield* bus.project(SessionEvent.InboxCancelled, (event) => Effect.gen(function* () {
+      yield* SessionInbox.projectCancelled(db, {
         id: event.data.inboxID,
         sessionID: event.data.sessionID,
-      }),
-    )
+      })
+      yield* SessionContextInput.update(db, event.data.sessionID, (items) => items.map((item) =>
+        item.promptID === event.data.inboxID ? { id: item.id, text: item.text, label: item.label } : item))
+    }))
+    yield* bus.project(SessionEvent.ContextStaged, (event) => SessionContextInput.update(db, event.data.sessionID,
+      (items) => [...items.filter((item) => item.id !== event.data.item.id), event.data.item]))
+    yield* bus.project(SessionEvent.ContextCleared, (event) => SessionContextInput.update(db, event.data.sessionID,
+      (items) => event.data.id === undefined ? [] : items.filter((item) => item.id !== event.data.id)))
+    yield* bus.project(SessionEvent.ContextConsumed, (event) => SessionContextInput.update(db, event.data.sessionID,
+      (items) => items.filter((item) => !event.data.ids.includes(item.id))))
+    yield* bus.project(SessionEvent.VisibleContextAppended, (event) => insertMessage(db, event, {
+      id: event.data.id, type: "user", text: event.data.text, metadata: event.data.metadata,
+      time: { created: DateTime.makeUnsafe(event.created) },
+    }))
     yield* bus.project(SessionEvent.InboxDeliveryChanged, (event) =>
       SessionInbox.projectDeliveryChanged(db, {
         id: event.data.inboxID,
@@ -911,6 +934,14 @@ const layer = Layer.effectDiscard(
           .run()
           .pipe(Effect.orDie)
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)
+        // Removed manual prompts cannot retain a claim on still-unconsumed context.
+        const prompts = yield* db.select({ id: SessionMessageTable.id }).from(SessionMessageTable)
+          .where(eq(SessionMessageTable.session_id, event.data.sessionID)).all().pipe(Effect.orDie)
+        const inbox = yield* db.select({ id: SessionInboxTable.id }).from(SessionInboxTable)
+          .where(eq(SessionInboxTable.session_id, event.data.sessionID)).all().pipe(Effect.orDie)
+        const retained = new Set([...prompts, ...inbox].map((item) => item.id))
+        yield* SessionContextInput.update(db, event.data.sessionID, (items) => items.map((item) =>
+          item.promptID && !retained.has(item.promptID) ? { id: item.id, text: item.text, label: item.label } : item))
         yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
       }),
     )
@@ -923,6 +954,10 @@ const layer = Layer.effectDiscard(
           return Effect.void
         return publishSessionUsage(db, bus, event.data.sessionID)
       }),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    yield* bus.subscribe([SessionEvent.ContextStaged, SessionEvent.ContextCleared, SessionEvent.ContextConsumed]).pipe(
+      Stream.runForEach((event) => SessionContextInput.publishStatus(db, bus, event.data.sessionID)),
       Effect.forkScoped({ startImmediately: true }),
     )
   }),

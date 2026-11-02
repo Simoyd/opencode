@@ -19,6 +19,7 @@ import { SessionInbox } from "./inbox.js"
 import { fromRow } from "./info.js"
 import { SessionSubagent } from "@opencode/schema/session-subagent"
 import { JobTable } from "../job/sql.js"
+import { SessionContextInput } from "./context-input.js"
 
 type DatabaseService = Database.Interface["db"]
 
@@ -388,13 +389,13 @@ export const transcript = Effect.fn("SessionHistory.transcript")(function* (
         eq(SessionMessageTable.session_id, sessionID),
         revert ? lt(SessionMessageTable.seq, revert.seq) : undefined,
       )
-      // Only the descriptor preview is limited (240 Unicode characters); selected bodies retain the full summary.
+      // Descriptor grammar is whitespace-normalized and at most 80 UTF-16 code units, including "...".
       // This query never materializes archived bodies or provider replay windows.
       const checkpoints = yield* db.select({
         id: SessionMessageTable.id,
         seq: SessionMessageTable.seq,
         created: SessionMessageTable.time_created,
-        summaryPreview: sql<string>`substr(json_extract(${SessionMessageTable.data}, '$.summary'), 1, 240)`,
+        summaryPreview: sql<string>`json_extract(${SessionMessageTable.data}, '$.summary')`,
       }).from(SessionMessageTable).where(and(
         visible,
         eq(SessionMessageTable.type, "compaction"),
@@ -402,6 +403,7 @@ export const transcript = Effect.fn("SessionHistory.transcript")(function* (
       )).orderBy(asc(SessionMessageTable.seq)).all().pipe(Effect.orDie)
       const regions: SessionTranscript.Region[] = []
       for (const [index, checkpoint] of checkpoints.entries()) {
+        const preview = (checkpoint.summaryPreview ?? "").replace(/\s+/g, " ").trim()
         const previous = checkpoints[index - 1]
         const range = and(
           visible,
@@ -417,7 +419,7 @@ export const transcript = Effect.fn("SessionHistory.transcript")(function* (
           startCreated: first?.created ?? checkpoint.created,
           count: (count?.value ?? 0) + 1,
           precedingID: previous?.id,
-          summaryPreview: checkpoint.summaryPreview ?? "",
+          summaryPreview: preview.length > 80 ? preview.slice(0, 77) + "..." : preview,
         })
       }
       const selected = regionID ? regions.find((region) => region.id === regionID) : undefined
@@ -447,7 +449,8 @@ export const transcript = Effect.fn("SessionHistory.transcript")(function* (
       const todos = tool?.type === "tool" && tool.state.status === "completed"
         ? Schema.decodeUnknownOption(Schema.Array(SessionTranscript.Todo))(tool.state.metadata?.todos) : Option.none()
       return { through, session: fromRow(session), inbox, regions, current: entries,
-        todos: Option.getOrElse(todos, () => []) } satisfies SessionTranscript.View
+        todos: Option.getOrElse(todos, () => []),
+        stagedContext: SessionContextInput.status(session.staged_context ?? [], through) } satisfies SessionTranscript.View
     }),
   ).pipe(Effect.orDie)
 })

@@ -152,6 +152,13 @@ export type SessionStatsToolUsage = {
 
 export type SessionStatsActivity = { date: string; steps: number }
 
+export type SessionContextInputStatus = {
+  through: number
+  count: number
+  byteCount: number
+  estimatedTokenCount: number
+}
+
 export type InstructionEntryKey = string
 
 export type EventID = string
@@ -1126,6 +1133,7 @@ export type SessionInboxUserPayload = {
   agents?: Array<PromptAgentAttachment>
   skills?: Array<PromptSkillAttachment>
   metadata?: { [x: string]: JsonValue }
+  experimental?: { consumeContext?: boolean }
 }
 
 export type SessionMessageUser = {
@@ -1145,6 +1153,7 @@ export type SessionInboxUserPayload1 = {
   agents?: Array<PromptAgentAttachment>
   skills?: Array<PromptSkillAttachment>
   metadata?: { [x: string]: any }
+  experimental?: { consumeContext?: boolean }
 }
 
 export type SessionMessageToolStateCompleted = {
@@ -1311,6 +1320,36 @@ export type SessionInboxDeliveryChanged = {
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
   data: { sessionID: SessionID; inboxID: SessionMessageID; delivery: SessionInboxDelivery }
+}
+
+export type SessionContextCleared = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.context.cleared"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: { sessionID: SessionID; id?: string }
+}
+
+export type SessionContextConsumed = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.context.consumed"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: { sessionID: SessionID; ids: Array<string>; assistantMessageID: SessionMessageID }
+}
+
+export type SessionContextVisible = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.context.visible"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: { sessionID: SessionID; id: SessionMessageID; text: string; metadata?: { [x: string]: any } }
 }
 
 export type SessionExecutionStarted = {
@@ -1777,6 +1816,15 @@ export type SessionUsageUpdated = {
   type: "session.usage.updated"
   location?: LocationRef
   data: { sessionID: SessionID; cost: MoneyUSD; tokens: TokenUsageInfo }
+}
+
+export type SessionContextStatus = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.context.status"
+  location?: LocationRef
+  data: { sessionID: SessionID; status: SessionContextInputStatus }
 }
 
 export type SessionTextDelta = {
@@ -2823,6 +2871,7 @@ export type SessionTranscriptView = {
   regions: Array<SessionTranscriptRegion>
   current: Array<{ seq: number; message: SessionMessageInfo }>
   todos: Array<{ content: string; status: string }>
+  stagedContext: SessionContextInputStatus
 }
 
 export type SessionTranscriptBody = {
@@ -2844,7 +2893,7 @@ export type IntegrationInfo = {
   connections: Array<ConnectionInfo>
 }
 
-export type SessionEventDurable =
+export type SessionEventLog =
   | SessionCreated
   | SessionAgentSelected
   | SessionModelSelected
@@ -2861,6 +2910,9 @@ export type SessionEventDurable =
   | SessionInboxEnqueued
   | SessionInboxCancelled
   | SessionInboxDeliveryChanged
+  | SessionContextCleared
+  | SessionContextConsumed
+  | SessionContextVisible
   | SessionExecutionStarted
   | SessionExecutionSucceeded
   | SessionExecutionFailed
@@ -2921,6 +2973,10 @@ export type V2Event =
   | SessionInboxEnqueued
   | SessionInboxCancelled
   | SessionInboxDeliveryChanged
+  | SessionContextCleared
+  | SessionContextConsumed
+  | SessionContextStatus
+  | SessionContextVisible
   | SessionExecutionStarted
   | SessionExecutionSucceeded
   | SessionExecutionFailed
@@ -2997,7 +3053,7 @@ export type V2Event =
   | V2EventRpc
   | V2EventServerConnected
 
-export type SessionLogItem = SessionEventDurable | EventLogSynced
+export type SessionLogItem = SessionEventLog | EventLogSynced
 
 export type InvalidRequestError = {
   readonly _tag: "InvalidRequestError"
@@ -3466,6 +3522,7 @@ export type SessionPromptInput = {
       }>
     | undefined
   readonly metadata?: { readonly [x: string]: JsonValue } | undefined
+  readonly experimental?: { readonly consumeContext?: boolean } | undefined
   readonly delivery?: ("steer" | "queue") | null | undefined
   readonly resume?: boolean | null | undefined
 }
@@ -3928,6 +3985,32 @@ export type ExperimentalSessionWaitOutput = void
 export type ExperimentalSessionTranscriptInput = { readonly sessionID: string }
 
 export type ExperimentalSessionTranscriptOutput = { data: SessionTranscriptView }["data"]
+
+export type ExperimentalSessionStagedContextInput = { readonly sessionID: string }
+
+export type ExperimentalSessionStagedContextOutput = { data: SessionContextInputStatus }["data"]
+
+export type ExperimentalSessionStageContextInput = {
+  readonly sessionID: string
+  readonly id: string
+  readonly text: string
+  readonly label?: string | undefined
+}
+
+export type ExperimentalSessionStageContextOutput = { data: SessionContextInputStatus }["data"]
+
+export type ExperimentalSessionClearContextInput = { readonly sessionID: string; readonly id?: string | undefined }
+
+export type ExperimentalSessionClearContextOutput = { data: SessionContextInputStatus }["data"]
+
+export type ExperimentalSessionVisibleContextInput = {
+  readonly sessionID: string
+  readonly id: string
+  readonly text: string
+  readonly metadata?: { readonly [x: string]: JsonValue } | undefined
+}
+
+export type ExperimentalSessionVisibleContextOutput = { data: { seq: number; message: SessionMessageInfo } }["data"]
 
 export type ExperimentalSessionSubagentInput = {
   readonly sessionID: string
@@ -4451,6 +4534,10 @@ export type EventSubscribeInput = {
         | "session.inbox.enqueued"
         | "session.inbox.cancelled"
         | "session.inbox.delivery.changed"
+        | "session.context.cleared"
+        | "session.context.consumed"
+        | "session.context.status"
+        | "session.context.visible"
         | "session.execution.started"
         | "session.execution.succeeded"
         | "session.execution.failed"

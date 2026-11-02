@@ -123,6 +123,10 @@ export { DestinationNotFoundError, DestinationNotDirectoryError, DestinationUnav
 export { TurnRangeError }
 
 export interface Interface {
+  readonly stagedContext: (sessionID: SessionSchema.ID) => ReturnType<Session.Handle["stagedContext"]>
+  readonly stageContext: (input: Parameters<Session.Handle["stageContext"]>[0] & { sessionID: SessionSchema.ID }) => ReturnType<Session.Handle["stageContext"]>
+  readonly clearContext: (input: { sessionID: SessionSchema.ID; id?: string }) => ReturnType<Session.Handle["clearContext"]>
+  readonly visibleContext: (input: Parameters<Session.Handle["visibleContext"]>[0] & { sessionID: SessionSchema.ID }) => ReturnType<Session.Handle["visibleContext"]>
   readonly bindSubagent: (origin: SessionSubagent.Origin) => Effect.Effect<void>
   readonly subagent: SessionStore.Interface["subagent"]
   readonly transcript: SessionStore.Interface["transcript"]
@@ -196,7 +200,7 @@ export interface Interface {
     sessionID: SessionSchema.ID
     after?: number
     follow?: boolean
-  }) => Stream.Stream<SessionEvent.DurableEvent | EventLog.Synced, NotFoundError>
+  }) => Stream.Stream<SessionEvent.LogEvent | EventLog.Synced, NotFoundError>
   readonly switchAgent: (input: { sessionID: SessionSchema.ID; agent: Agent.ID }) => Effect.Effect<void, NotFoundError>
   readonly switchModel: (input: { sessionID: SessionSchema.ID; model: Model.Ref }) => Effect.Effect<void, NotFoundError>
   readonly rename: (input: { sessionID: SessionSchema.ID; title: string }) => Effect.Effect<void, NotFoundError>
@@ -482,11 +486,15 @@ const layer = Layer.effect(
             .pipe(Effect.as(bus.log({ aggregateID: input.sessionID, after: input.after, follow: input.follow }))),
         ).pipe(
           Stream.filter(
-            (item): item is SessionEvent.DurableEvent | EventLog.Synced =>
-              Bus.isSynced(item) || isDurableSessionEvent(item),
+            (item): item is SessionEvent.LogEvent | EventLog.Synced =>
+              Bus.isSynced(item) || (isDurableSessionEvent(item) && item.type !== SessionEvent.ContextStaged.type),
           ),
         ),
       prompt: (input) => sessions.forSession(input.sessionID).prompt(input),
+      stagedContext: (sessionID) => sessions.forSession(sessionID).stagedContext(),
+      stageContext: (input) => sessions.forSession(input.sessionID).stageContext(input),
+      clearContext: (input) => sessions.forSession(input.sessionID).clearContext(input.id),
+      visibleContext: (input) => sessions.forSession(input.sessionID).visibleContext(input),
       generate: Effect.fn("Session.generate")(function* (input) {
         const session = yield* result.get(input.sessionID)
         return yield* SessionGenerate.generate({ session, prompt: input.prompt }).pipe(

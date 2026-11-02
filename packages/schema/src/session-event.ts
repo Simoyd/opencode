@@ -26,6 +26,7 @@ import { Project } from "./project.js"
 import { SessionFork } from "./session-fork.js"
 import { Permission } from "./permission.js"
 import { SessionSubagent } from "./session-subagent.js"
+import { SessionContextInput } from "./session-context-input.js"
 
 const Base = {
   sessionID: SessionID,
@@ -241,6 +242,24 @@ export const InboxDeliveryChanged = Event.durable({
   schema: { ...InboxRef, delivery: SessionInbox.Delivery },
 })
 export type InboxDeliveryChanged = typeof InboxDeliveryChanged.Type
+
+// Staging contains private provider text and is deliberately absent from the public manifest/log.
+export const ContextStaged = Event.durable({
+  type: "session.context.staged", ...options, schema: { ...Base, item: SessionContextInput.Staged },
+})
+export const ContextCleared = Event.durable({
+  type: "session.context.cleared", ...options, schema: { ...Base, id: Schema.String.pipe(optional) },
+})
+export const ContextConsumed = Event.durable({
+  type: "session.context.consumed", ...options,
+  schema: { ...Base, ids: Schema.Array(Schema.String), assistantMessageID: SessionMessage.ID },
+})
+export const ContextStatus = Event.ephemeral({
+  type: "session.context.status", schema: { ...Base, status: SessionContextInput.Status },
+})
+export const VisibleContextAppended = Event.durable({
+  type: "session.context.visible", ...options, schema: { ...Base, ...SessionContextInput.Visible.fields },
+})
 
 export namespace Execution {
   export const Started = Event.durable({ type: "session.execution.started", ...options, schema: Base })
@@ -693,6 +712,10 @@ export const Definitions = Event.inventory(
   InboxEnqueued,
   InboxCancelled,
   InboxDeliveryChanged,
+  ContextCleared,
+  ContextConsumed,
+  ContextStatus,
+  VisibleContextAppended,
   Execution.Started,
   Execution.Succeeded,
   Execution.Failed,
@@ -736,6 +759,7 @@ export const DurableDefinitions = Event.inventory(
   ...Definitions.filter((definition) => definition.durability === "durable"),
   UsageRecorded,
   MessageContentUpdated,
+  ContextStaged,
 )
 export const EphemeralDefinitions = Event.inventory(
   ...Definitions.filter((definition) => definition.durability === "ephemeral"),
@@ -745,6 +769,11 @@ export const Durable = Schema.Union(DurableDefinitions, { mode: "oneOf" })
   .annotate({ identifier: "Session.Event.Durable" })
   .pipe(Schema.toTaggedUnion("type"))
 export type DurableEvent = typeof Durable.Type
+
+/** Public log reads exclude private staged provider text as well as the live event feed. */
+export const Log = Schema.Union(DurableDefinitions.filter((definition) => definition.type !== ContextStaged.type), { mode: "oneOf" })
+  .annotate({ identifier: "Session.Event.Log" })
+export type LogEvent = typeof Log.Type
 
 export const All = Schema.Union([Durable, ...EphemeralDefinitions], { mode: "oneOf" }).pipe(
   Schema.toTaggedUnion("type"),

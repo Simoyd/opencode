@@ -29,6 +29,7 @@ export type Input = {
   skills?: PromptInput.Prompt["skills"]
   metadata?: Record<string, unknown>
   delivery?: SessionInbox.Delivery
+  experimental?: { readonly consumeContext?: boolean }
 }
 
 export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
@@ -84,6 +85,7 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
       files,
       skills: selected?.length ? selected : undefined,
       metadata: event.metadata,
+      experimental: request.input.experimental,
     }),
     delivery: event.delivery,
   } satisfies SessionInbox.Item

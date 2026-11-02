@@ -11,6 +11,10 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Session.
   sessionID: SessionSchema.ID,
 }) {}
 
+export class ContextInputError extends Schema.TaggedError<ContextInputError>()("Session.ContextInputError", {}) {
+  override get message() { return "Context input is empty or exceeds the supported metadata profile" }
+}
+
 export class InvalidListCursorError extends Schema.TaggedError<InvalidListCursorError>()(
   "Session.InvalidListCursorError",
   {},

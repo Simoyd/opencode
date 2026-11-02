@@ -1,6 +1,6 @@
 export * as SessionRunnerLLM from "./llm.js"
 
-import { Message } from "@opencode/ai/effect"
+import { LLMRequest, Message, SystemPart } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
@@ -9,6 +9,7 @@ import { LocationLifecycle } from "../../location-lifecycle.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
 import { SessionContext } from "../context.js"
+import { SessionContextInput } from "../context-input.js"
 import { SessionEvent } from "../event.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionBackground } from "../background.js"
@@ -288,6 +289,17 @@ const layer = Layer.effect(
           assistantMessageID,
           agent: loaded.agent.id,
           model: loaded.model,
+          request: SessionInbox.serialized(sessionID, Effect.gen(function* () {
+            const items = yield* SessionContextInput.ready(db, sessionID)
+            if (items.length === 0) return prepared.request
+            const request = LLMRequest.update(prepared.request, {
+              system: [...prepared.request.system, ...items.map((item) => SystemPart.make(item.text))],
+            })
+            // Consumption means committed to this provider attempt, not provider acknowledgement or success.
+            // A later provider failure never re-stages it; preparation/cancellation before here leaves it pending.
+            yield* bus.publish(SessionEvent.ContextConsumed, { sessionID, ids: items.map((item) => item.id), assistantMessageID })
+            return request
+          }).pipe(Effect.uninterruptible)),
           prepared: {
             ...prepared,
             // A tool call can arrive during a reload; its permission check reads the session's agent.

@@ -39,6 +39,7 @@ import { Form } from "@opencode/schema/form"
 import { PublicSessionMessage } from "./message.js"
 import { SessionTranscript } from "@opencode/schema/session-transcript"
 import { SessionSubagent } from "@opencode/schema/session-subagent"
+import { SessionContextInput } from "@opencode/schema/session-context-input"
 
 const SessionActive = Schema.Struct({
   type: Schema.Literal("running"),
@@ -351,6 +352,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           id: SessionMessage.ID.pipe(Schema.optional),
           ...PromptInput.Prompt.fields,
           metadata: SessionInbox.UserPayload.fields.metadata,
+          experimental: SessionInbox.UserPayload.fields.experimental,
           delivery: SessionInbox.Delivery.pipe(Schema.optional),
           resume: Schema.Boolean.pipe(Schema.optional),
         }),
@@ -535,6 +537,36 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         identifier: "experimental.session.transcript",
         description: "Experimental: may change without compatibility guarantees. Atomic current transcript and body-free compaction descriptors in canonical sequence order.",
       })),
+      HttpApiEndpoint.get("session.stagedContext", "/api/experimental/session/:sessionID/staged-context", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({ data: SessionContextInput.Status }),
+        error: SessionNotFoundError,
+      }).annotateMerge(OpenApi.annotations({
+        identifier: "experimental.session.stagedContext",
+        description: "Experimental: may change without compatibility guarantees. Private pending context counts, never its text.",
+      })),
+      HttpApiEndpoint.post("session.stageContext", "/api/experimental/session/:sessionID/staged-context", {
+        params: { sessionID: Session.ID }, payload: SessionContextInput.Staged,
+        success: Schema.Struct({ data: SessionContextInput.Status }), error: [SessionNotFoundError, SessionBusyError, InvalidRequestError],
+      }).annotateMerge(OpenApi.annotations({
+        identifier: "experimental.session.stageContext",
+        description: "Experimental: may change without compatibility guarantees. Stage or replace provider-only once context for the next explicitly marked manual prompt.",
+      })),
+      HttpApiEndpoint.delete("session.clearContext", "/api/experimental/session/:sessionID/staged-context", {
+        params: { sessionID: Session.ID }, query: Schema.Struct({ id: Schema.optionalKey(Schema.String) }),
+        success: Schema.Struct({ data: SessionContextInput.Status }), error: SessionNotFoundError,
+      }).annotateMerge(OpenApi.annotations({
+        identifier: "experimental.session.clearContext",
+        description: "Experimental: may change without compatibility guarantees. Clear unconsumed provider context by id or all.",
+      })),
+      HttpApiEndpoint.post("session.visibleContext", "/api/experimental/session/:sessionID/visible-context", {
+        params: { sessionID: Session.ID }, payload: SessionContextInput.Visible,
+        success: Schema.Struct({ data: PublicTranscriptEntry }),
+        error: [SessionNotFoundError, SessionBusyError, ConflictError, InvalidRequestError],
+      }).annotateMerge(OpenApi.annotations({
+        identifier: "experimental.session.visibleContext",
+        description: "Experimental: may change without compatibility guarantees. Append ordinary visible user history while idle, without inbox admission or execution wake.",
+      })),
       HttpApiEndpoint.get("session.subagent", "/api/experimental/session/:sessionID/subagent/:messageID/:toolCallID", {
         params: { sessionID: Session.ID, messageID: SessionMessage.ID, toolCallID: Schema.String },
         success: Schema.Struct({ data: Schema.NullOr(SessionSubagent.Receipt) }),
@@ -711,7 +743,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           follow: BooleanFromString.pipe(Schema.optional),
         },
         success: HttpApiSchema.StreamSse({
-          data: Schema.Union([SessionEvent.Durable, EventLog.Synced]).annotate({ identifier: "SessionLogItem" }),
+          data: Schema.Union([SessionEvent.Log, EventLog.Synced]).annotate({ identifier: "SessionLogItem" }),
         }),
         error: SessionNotFoundError,
       }).annotateMerge(

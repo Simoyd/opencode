@@ -5,6 +5,7 @@ import { SessionMessage } from "./session-message.js"
 import { Session } from "./session.js"
 import { SessionInbox } from "./session-inbox.js"
 import { optional } from "./schema.js"
+import { SessionContextInput } from "./session-context-input.js"
 
 /** Experimental canonical transcript read model; no independent persisted history. */
 export const Entry = Schema.Struct({ seq: Schema.Int, message: SessionMessage.Info })
@@ -28,6 +29,7 @@ export const View = Schema.Struct({
   regions: Schema.Array(Region),
   current: Schema.Array(Entry),
   todos: Schema.Array(Todo),
+  stagedContext: SessionContextInput.Status,
 }).annotate({ identifier: "Session.Transcript.View" })
 export interface View extends Schema.Schema.Type<typeof View> {}
 export const Body = Schema.Struct({

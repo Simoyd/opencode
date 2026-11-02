@@ -97,6 +97,14 @@ import type {
   ExperimentalSessionWaitOutput,
   ExperimentalSessionTranscriptInput,
   ExperimentalSessionTranscriptOutput,
+  ExperimentalSessionStagedContextInput,
+  ExperimentalSessionStagedContextOutput,
+  ExperimentalSessionStageContextInput,
+  ExperimentalSessionStageContextOutput,
+  ExperimentalSessionClearContextInput,
+  ExperimentalSessionClearContextOutput,
+  ExperimentalSessionVisibleContextInput,
+  ExperimentalSessionVisibleContextOutput,
   ExperimentalSessionSubagentInput,
   ExperimentalSessionSubagentOutput,
   ExperimentalSessionSubagentReplyInput,
@@ -759,6 +767,7 @@ export function make(options: ClientOptions) {
               agents: input["agents"],
               skills: input["skills"],
               metadata: input["metadata"],
+              experimental: input["experimental"],
               delivery: input["delivery"],
               resume: input["resume"],
             },
@@ -1132,6 +1141,53 @@ export function make(options: ClientOptions) {
               path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/transcript`,
               successStatus: 200,
               declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        stagedContext: (input: ExperimentalSessionStagedContextInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionStagedContextOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/staged-context`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        stageContext: (input: ExperimentalSessionStageContextInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionStageContextOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/staged-context`,
+              body: { id: input["id"], text: input["text"], label: input["label"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 409],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        clearContext: (input: ExperimentalSessionClearContextInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionClearContextOutput }>(
+            {
+              method: "DELETE",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/staged-context`,
+              query: { id: input["id"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        visibleContext: (input: ExperimentalSessionVisibleContextInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionVisibleContextOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/visible-context`,
+              body: { id: input["id"], text: input["text"], metadata: input["metadata"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 409],
               empty: false,
             },
             requestOptions,

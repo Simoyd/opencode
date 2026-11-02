@@ -66,6 +66,26 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       )
 
     return handlers
+      .handle("session.stagedContext", Effect.fn(function* (ctx) {
+        return { data: yield* session.stagedContext(ctx.params.sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession)) }
+      }))
+      .handle("session.stageContext", Effect.fn(function* (ctx) {
+        return { data: yield* session.stageContext({ ...ctx.payload, sessionID: ctx.params.sessionID })
+          .pipe(Effect.catchTag("Session.NotFoundError", missingSession), Effect.catchTag("Session.BusyError", busySession),
+            Effect.catchTag("Session.ContextInputError", (error) => new InvalidRequestError({ message: error.message }))) }
+      }))
+      .handle("session.clearContext", Effect.fn(function* (ctx) {
+        return { data: yield* session.clearContext({ ...ctx.query, sessionID: ctx.params.sessionID })
+          .pipe(Effect.catchTag("Session.NotFoundError", missingSession)) }
+      }))
+      .handle("session.visibleContext", Effect.fn(function* (ctx) {
+        return { data: yield* session.visibleContext({ ...ctx.payload, sessionID: ctx.params.sessionID }).pipe(
+          Effect.catchTag("Session.NotFoundError", missingSession),
+          Effect.catchTag("Session.BusyError", busySession),
+          Effect.catchTag("Session.ContextInputError", (error) => new InvalidRequestError({ message: error.message })),
+          Effect.catchTag("Session.PromptConflictError", (error) => new ConflictError({ resource: error.messageID, message: "Message identity already belongs to another input" })),
+        ) }
+      }))
       .handle("session.subagentReply", Effect.fn(function* (ctx) {
         const conflict = () => new ConflictError({ resource: ctx.payload.interaction.id, message: "Child invocation or pending interaction is no longer current" })
         const receipt = yield* session.subagent(ctx.params.sessionID, ctx.params.messageID, ctx.params.toolCallID)
@@ -350,6 +370,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 agents: ctx.payload.agents,
                 skills: ctx.payload.skills,
                 metadata: ctx.payload.metadata,
+                experimental: ctx.payload.experimental,
                 delivery: ctx.payload.delivery,
                 resume: ctx.payload.resume,
               })

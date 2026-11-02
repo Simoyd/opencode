@@ -215,6 +215,7 @@ export type SessionPromptInput = {
   readonly agents?: ReadonlyArray<AgentAttachment> | undefined
   readonly skills?: ReadonlyArray<PromptInput.SkillAttachment> | undefined
   readonly metadata?: { readonly [x: string]: unknown } | undefined
+  readonly experimental?: { readonly consumeContext?: boolean | undefined } | undefined
   readonly delivery?: SessionInbox.Delivery | undefined
   readonly resume?: boolean | undefined
 }
@@ -594,10 +595,65 @@ export type ExperimentalSessionTranscriptOutput = {
   }>
   readonly current: ReadonlyArray<{ readonly seq: number; readonly message: SessionMessage.Info }>
   readonly todos: ReadonlyArray<{ readonly content: string; readonly status: string }>
+  readonly stagedContext: {
+    readonly through: number
+    readonly count: number
+    readonly byteCount: number
+    readonly estimatedTokenCount: number
+  }
 }
 export type ExperimentalSessionTranscriptOperation<E = never> = (
   input: ExperimentalSessionTranscriptInput,
 ) => Effect.Effect<ExperimentalSessionTranscriptOutput, E>
+
+export type ExperimentalSessionStagedContextInput = { readonly sessionID: Session.ID }
+export type ExperimentalSessionStagedContextOutput = {
+  readonly through: number
+  readonly count: number
+  readonly byteCount: number
+  readonly estimatedTokenCount: number
+}
+export type ExperimentalSessionStagedContextOperation<E = never> = (
+  input: ExperimentalSessionStagedContextInput,
+) => Effect.Effect<ExperimentalSessionStagedContextOutput, E>
+
+export type ExperimentalSessionStageContextInput = {
+  readonly sessionID: Session.ID
+  readonly id: string
+  readonly text: string
+  readonly label?: string | undefined
+}
+export type ExperimentalSessionStageContextOutput = {
+  readonly through: number
+  readonly count: number
+  readonly byteCount: number
+  readonly estimatedTokenCount: number
+}
+export type ExperimentalSessionStageContextOperation<E = never> = (
+  input: ExperimentalSessionStageContextInput,
+) => Effect.Effect<ExperimentalSessionStageContextOutput, E>
+
+export type ExperimentalSessionClearContextInput = { readonly sessionID: Session.ID; readonly id?: string }
+export type ExperimentalSessionClearContextOutput = {
+  readonly through: number
+  readonly count: number
+  readonly byteCount: number
+  readonly estimatedTokenCount: number
+}
+export type ExperimentalSessionClearContextOperation<E = never> = (
+  input: ExperimentalSessionClearContextInput,
+) => Effect.Effect<ExperimentalSessionClearContextOutput, E>
+
+export type ExperimentalSessionVisibleContextInput = {
+  readonly sessionID: Session.ID
+  readonly id: SessionMessage.ID
+  readonly text: string
+  readonly metadata?: { readonly [x: string]: unknown } | undefined
+}
+export type ExperimentalSessionVisibleContextOutput = { readonly seq: number; readonly message: SessionMessage.Info }
+export type ExperimentalSessionVisibleContextOperation<E = never> = (
+  input: ExperimentalSessionVisibleContextInput,
+) => Effect.Effect<ExperimentalSessionVisibleContextOutput, E>
 
 export type ExperimentalSessionSubagentInput = {
   readonly sessionID: Session.ID
@@ -927,6 +983,48 @@ export type ExperimentalSessionLogOutput =
             readonly sessionID: Session.ID
             readonly inboxID: SessionMessage.ID
             readonly delivery: SessionInbox.Delivery
+          }
+        }
+      | {
+          readonly id: Event.ID
+          readonly created: number
+          readonly metadata?: { readonly [x: string]: unknown } | undefined
+          readonly type: "session.context.cleared"
+          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
+          readonly location?:
+            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
+            | undefined
+          readonly data: { readonly sessionID: Session.ID; readonly id?: string | undefined }
+        }
+      | {
+          readonly id: Event.ID
+          readonly created: number
+          readonly metadata?: { readonly [x: string]: unknown } | undefined
+          readonly type: "session.context.consumed"
+          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
+          readonly location?:
+            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
+            | undefined
+          readonly data: {
+            readonly sessionID: Session.ID
+            readonly ids: ReadonlyArray<string>
+            readonly assistantMessageID: SessionMessage.ID
+          }
+        }
+      | {
+          readonly id: Event.ID
+          readonly created: number
+          readonly metadata?: { readonly [x: string]: unknown } | undefined
+          readonly type: "session.context.visible"
+          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
+          readonly location?:
+            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
+            | undefined
+          readonly data: {
+            readonly sessionID: Session.ID
+            readonly id: SessionMessage.ID
+            readonly text: string
+            readonly metadata?: { readonly [x: string]: unknown } | undefined
           }
         }
       | {
@@ -1577,6 +1675,10 @@ export interface ExperimentalSessionApi<E = never> {
   readonly skill: ExperimentalSessionSkillOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
   readonly transcript: ExperimentalSessionTranscriptOperation<E>
+  readonly stagedContext: ExperimentalSessionStagedContextOperation<E>
+  readonly stageContext: ExperimentalSessionStageContextOperation<E>
+  readonly clearContext: ExperimentalSessionClearContextOperation<E>
+  readonly visibleContext: ExperimentalSessionVisibleContextOperation<E>
   readonly subagent: ExperimentalSessionSubagentOperation<E>
   readonly subagentReply: ExperimentalSessionSubagentReplyOperation<E>
   readonly transcriptRegion: ExperimentalSessionTranscriptRegionOperation<E>
@@ -2227,6 +2329,10 @@ export type EventSubscribeInput = {
         | "session.inbox.enqueued"
         | "session.inbox.cancelled"
         | "session.inbox.delivery.changed"
+        | "session.context.cleared"
+        | "session.context.consumed"
+        | "session.context.status"
+        | "session.context.visible"
         | "session.execution.started"
         | "session.execution.succeeded"
         | "session.execution.failed"

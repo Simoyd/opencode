@@ -103,6 +103,14 @@ import type {
   ExperimentalSessionWaitOutput,
   ExperimentalSessionTranscriptInput,
   ExperimentalSessionTranscriptOutput,
+  ExperimentalSessionStagedContextInput,
+  ExperimentalSessionStagedContextOutput,
+  ExperimentalSessionStageContextInput,
+  ExperimentalSessionStageContextOutput,
+  ExperimentalSessionClearContextInput,
+  ExperimentalSessionClearContextOutput,
+  ExperimentalSessionVisibleContextInput,
+  ExperimentalSessionVisibleContextOutput,
   ExperimentalSessionSubagentInput,
   ExperimentalSessionSubagentOutput,
   ExperimentalSessionSubagentReplyInput,
@@ -544,6 +552,7 @@ const EndpointSessionPrompt = (raw: RawClient["server.session"]) => (input: Sess
         agents: input["agents"],
         skills: input["skills"],
         metadata: input["metadata"],
+        experimental: input["experimental"],
         delivery: input["delivery"],
         resume: input["resume"],
       },
@@ -856,6 +865,48 @@ const EndpointExperimentalSessionTranscript =
       ),
     )
 
+const EndpointExperimentalSessionStagedContext =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionStagedContextInput) =>
+    preserveEffect<ExperimentalSessionStagedContextOutput>()(
+      raw["session.stagedContext"]({ params: { sessionID: input["sessionID"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalSessionStageContext =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionStageContextInput) =>
+    preserveEffect<ExperimentalSessionStageContextOutput>()(
+      raw["session.stageContext"]({
+        params: { sessionID: input["sessionID"] },
+        payload: { id: input["id"], text: input["text"], label: input["label"] },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalSessionClearContext =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionClearContextInput) =>
+    preserveEffect<ExperimentalSessionClearContextOutput>()(
+      raw["session.clearContext"]({ params: { sessionID: input["sessionID"] }, query: { id: input["id"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalSessionVisibleContext =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionVisibleContextInput) =>
+    preserveEffect<ExperimentalSessionVisibleContextOutput>()(
+      raw["session.visibleContext"]({
+        params: { sessionID: input["sessionID"] },
+        payload: { id: input["id"], text: input["text"], metadata: input["metadata"] },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalSessionSubagent =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionSubagentInput) =>
     preserveEffect<ExperimentalSessionSubagentOutput>()(
@@ -933,6 +984,10 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   skill: EndpointExperimentalSessionSkill(raw),
   wait: EndpointExperimentalSessionWait(raw),
   transcript: EndpointExperimentalSessionTranscript(raw),
+  stagedContext: EndpointExperimentalSessionStagedContext(raw),
+  stageContext: EndpointExperimentalSessionStageContext(raw),
+  clearContext: EndpointExperimentalSessionClearContext(raw),
+  visibleContext: EndpointExperimentalSessionVisibleContext(raw),
   subagent: EndpointExperimentalSessionSubagent(raw),
   subagentReply: EndpointExperimentalSessionSubagentReply(raw),
   transcriptRegion: EndpointExperimentalSessionTranscriptRegion(raw),

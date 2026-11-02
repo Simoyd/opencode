@@ -4,6 +4,7 @@ import {
   AIError,
   InvalidProviderOutputError,
   LLMClient,
+  LLMRequest,
   LLMEvent,
   isContextOverflowFailure,
   type ProviderErrorEvent,
@@ -49,6 +50,8 @@ interface Input {
   readonly agent: Agent.ID
   readonly model: SessionRunnerModel.Resolved
   readonly prepared: Omit<SessionModelRequest.Prepared, "event">
+  /** Commits one-shot private input only at the primary provider-attempt boundary. */
+  readonly request?: Effect.Effect<LLMRequest>
   readonly retry: (
     cause: AIError,
     error: SessionError.Error,
@@ -104,7 +107,9 @@ export const make = Effect.gen(function* () {
     // A local execution starts only after its Tool.Called publication completes.
     let overflowFailure: ProviderErrorEvent | undefined
     // Read to the end, not just the finish event, so the next request can reuse this response.
-    const providerStream = llm.stream(input.prepared.request, input.prepared.options).pipe(
+    const providerStream = Stream.unwrap((input.request ?? Effect.succeed(input.prepared.request)).pipe(
+      Effect.map((request) => llm.stream(request, input.prepared.options)),
+    )).pipe(
       Stream.runForEach((event) =>
         Effect.gen(function* () {
           if (overflowFailure || publisher.hasProviderError()) return

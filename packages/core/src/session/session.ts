@@ -1,6 +1,7 @@
 export * as Session from "./session.js"
 
 import { DateTime, Effect, Fiber, Scope } from "effect"
+import { eq } from "drizzle-orm"
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
 import type { Permission } from "@opencode/schema/permission"
@@ -13,6 +14,7 @@ import { ShellResult } from "../shell/result.js"
 import type { Skill } from "../skill.js"
 import {
   BusyError,
+  ContextInputError,
   CompactionConflictError,
   InboxConflictError,
   NotFoundError,
@@ -29,6 +31,9 @@ import { SessionShell } from "./shell.js"
 import { SessionSkill } from "./skill.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
+import { SessionContextInput } from "./context-input.js"
+import type { Staged, Visible } from "@opencode/schema/session-context-input"
+import { SessionMessageTable } from "./sql.js"
 
 type PromptRequest = SessionPrompt.Input & {
   id?: SessionMessage.ID
@@ -137,6 +142,48 @@ export const make = Effect.fn("Session.make")(function* () {
     yield* get(sessionID)
     return yield* admission.list(sessionID)
   })
+  const stagedContext = Effect.fn("Session.stagedContext")(function* (sessionID: SessionSchema.ID) {
+    yield* get(sessionID)
+    return yield* SessionContextInput.read(database.db, sessionID)
+  })
+  const stageContext = Effect.fn("Session.stageContext")((sessionID: SessionSchema.ID, item: Staged) =>
+    SessionInbox.serialized(sessionID, Effect.gen(function* () {
+      yield* get(sessionID)
+      if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
+      const items = [...(yield* SessionContextInput.pending(database.db, sessionID)).filter((entry) => entry.id !== item.id), item]
+      if (!item.id.trim() || !item.text.trim() || item.id.length > 4096 || item.text.length > 512 * 1024
+        || (item.label?.length ?? 0) > 4096 || Buffer.byteLength(JSON.stringify(items), "utf8") > 512 * 1024)
+        return yield* new ContextInputError()
+      yield* bus.publish(SessionEvent.ContextStaged, { sessionID, item })
+      return yield* SessionContextInput.read(database.db, sessionID)
+    }).pipe(Effect.uninterruptible)))
+  const clearContext = Effect.fn("Session.clearContext")((sessionID: SessionSchema.ID, id?: string) =>
+    SessionInbox.serialized(sessionID, Effect.gen(function* () {
+      yield* get(sessionID)
+      yield* bus.publish(SessionEvent.ContextCleared, { sessionID, id })
+      return yield* SessionContextInput.read(database.db, sessionID)
+    }).pipe(Effect.uninterruptible)))
+  const visibleContext = Effect.fn("Session.visibleContext")((sessionID: SessionSchema.ID, input: Visible) =>
+    SessionInbox.serialized(sessionID, Effect.gen(function* () {
+      const session = yield* get(sessionID)
+      if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
+      if (!input.text.trim()) return yield* new ContextInputError()
+      // Visible context must not change an in-flight request, consume staged input, or wake an idle runner.
+      const existing = yield* store.message(input.id)
+      if (existing) {
+        if (existing.sessionID !== sessionID || existing.message.type !== "user")
+          return yield* new PromptConflictError({ sessionID, messageID: input.id })
+        const row = yield* database.db.select({ seq: SessionMessageTable.seq }).from(SessionMessageTable)
+          .where(eq(SessionMessageTable.id, input.id)).get().pipe(Effect.orDie)
+        return { seq: row!.seq, message: existing.message }
+      }
+      if (yield* SessionInbox.find(database.db, input.id))
+        return yield* new PromptConflictError({ sessionID, messageID: input.id })
+      if (session.revert) yield* SessionRevert.commit(bus, session)
+      const event = yield* bus.publish(SessionEvent.VisibleContextAppended, { sessionID, ...input })
+      return { seq: event.durable.seq, message: SessionMessage.User.make({ ...input, type: "user",
+        time: { created: DateTime.makeUnsafe(event.created) } }) }
+    }).pipe(Effect.uninterruptible)))
   const cancelInbox = Effect.fn("Session.cancelInbox")(
     (sessionID: SessionSchema.ID, inboxID: SessionMessage.ID) => mutatePending(sessionID, inboxID, admission.cancel),
     Effect.uninterruptible,
@@ -157,7 +204,7 @@ export const make = Effect.fn("Session.make")(function* () {
       Effect.gen(function* () {
         const session = yield* get(sessionID)
         const messageID = input.id ?? SessionMessage.ID.create()
-        const admitted = yield* Effect.gen(function* () {
+        const admitted = yield* SessionInbox.serialized(sessionID, Effect.gen(function* () {
           const existing = yield* admission.reconcile({
             id: messageID,
             sessionID: session.id,
@@ -181,7 +228,7 @@ export const make = Effect.fn("Session.make")(function* () {
             Effect.provideService(Database.Service, database),
             Effect.provideService(FSUtil.Service, fs),
           )
-        }).pipe(
+        })).pipe(
           Effect.catchTag("SessionInbox.LifecycleConflict", () => new PromptConflictError({ sessionID, messageID })),
         )
         if (input.resume !== false) yield* execution.wake(sessionID)
@@ -368,6 +415,10 @@ export const make = Effect.fn("Session.make")(function* () {
     switchAgent,
     switchModel,
     inbox,
+    stagedContext,
+    stageContext,
+    clearContext,
+    visibleContext,
     prompt,
     synthetic,
     shell,
@@ -423,6 +474,10 @@ export const make = Effect.fn("Session.make")(function* () {
       switchAgent,
       switchModel,
       inbox,
+      stagedContext: operations.stagedContext.bind(undefined, sessionID),
+      stageContext: operations.stageContext.bind(undefined, sessionID),
+      clearContext: operations.clearContext.bind(undefined, sessionID),
+      visibleContext: operations.visibleContext.bind(undefined, sessionID),
       prompt,
       synthetic,
       shell,

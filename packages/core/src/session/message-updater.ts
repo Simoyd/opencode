@@ -142,6 +142,12 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
       "session.inbox.enqueued": () => Effect.void,
       "session.inbox.cancelled": () => Effect.void,
       "session.inbox.delivery.changed": () => Effect.void,
+      "session.context.staged": () => Effect.void,
+      "session.context.cleared": () => Effect.void,
+      "session.context.consumed": () => Effect.void,
+      "session.context.visible": (event) => adapter.appendMessage(SessionMessage.User.make({
+        id: event.data.id, type: "user", text: event.data.text, metadata: event.data.metadata, time: { created },
+      })),
       "session.execution.started": () => Effect.void,
       "session.execution.succeeded": () => idle("succeeded"),
       "session.execution.failed": (event) => idle("failed", event.data.error),
