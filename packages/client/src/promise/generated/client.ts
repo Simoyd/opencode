@@ -97,6 +97,10 @@ import type {
   ExperimentalSessionWaitOutput,
   ExperimentalSessionTranscriptInput,
   ExperimentalSessionTranscriptOutput,
+  ExperimentalSessionSubagentInput,
+  ExperimentalSessionSubagentOutput,
+  ExperimentalSessionSubagentReplyInput,
+  ExperimentalSessionSubagentReplyOutput,
   ExperimentalSessionTranscriptRegionInput,
   ExperimentalSessionTranscriptRegionOutput,
   ExperimentalSessionInstructionsEntryListInput,
@@ -1132,6 +1136,29 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+        subagent: (input: ExperimentalSessionSubagentInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionSubagentOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/subagent/${encodeURIComponent(input.messageID)}/${encodeURIComponent(input.toolCallID)}`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        subagentReply: (input: ExperimentalSessionSubagentReplyInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSessionSubagentReplyOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/subagent/${encodeURIComponent(input.messageID)}/${encodeURIComponent(input.toolCallID)}/interaction`,
+              body: { promptID: input["promptID"], interaction: input["interaction"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401, 404, 409],
+              empty: true,
+            },
+            requestOptions,
+          ),
         transcriptRegion: (input: ExperimentalSessionTranscriptRegionInput, requestOptions?: RequestOptions) =>
           request<{ readonly data: ExperimentalSessionTranscriptRegionOutput }>(
             {

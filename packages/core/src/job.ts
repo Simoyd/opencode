@@ -7,6 +7,7 @@ import { Database } from "./database/database.js"
 import { JobTable } from "./job/sql.js"
 import { SessionMessage } from "./session/message.js"
 import { SessionSchema } from "./session/schema.js"
+import { SessionSubagent } from "@opencode/schema/session-subagent"
 
 const Background = Schema.Struct({
   id: Schema.String,
@@ -24,6 +25,7 @@ const Background = Schema.Struct({
       childSessionID: SessionSchema.ID,
       agent: Schema.String,
       description: Schema.String,
+      experimental: Schema.optionalKey(Schema.Struct({ subagent: SessionSubagent.Origin })),
     }),
     Schema.Struct({
       kind: Schema.Literal("image"),
@@ -308,6 +310,15 @@ export const make = Effect.gen(function* () {
           Effect.fnUntraced(function* (jobs): Effect.fn.Return<readonly [StartResult, Map<string, Active>]> {
             const existing = jobs.get(input.id)
             if (existing?.info.status === "running") {
+              // A native follow-up joins execution but replaces the recoverable invocation identity.
+              // Otherwise restart would resume the superseded prompt and discard the current admission.
+              if (existing.recovery?.kind === "subagent" && input.recovery?.kind === "subagent"
+                && input.recovery.experimental && existing.recovery.parentSessionID === input.recovery.parentSessionID
+                && existing.recovery.childSessionID === input.recovery.childSessionID) {
+                const next = { ...existing, recovery: input.recovery }
+                yield* persistBackground(next)
+                return [{ info: snapshot(next) }, new Map(jobs).set(input.id, next)]
+              }
               return [{ info: snapshot(existing) }, jobs]
             }
             const scope = yield* Scope.fork(state.scope, "parallel")

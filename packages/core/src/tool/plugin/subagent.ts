@@ -13,6 +13,8 @@ import { Session } from "../../session.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentJob } from "../../session/subagent-job.js"
+import { SessionMessage } from "../../session/message.js"
+import { SessionSubagent } from "@opencode/schema/session-subagent"
 
 export const name = "subagent"
 
@@ -203,14 +205,34 @@ export const Plugin = {
                     ),
                   ))
 
-              const background = input.background === true
-              yield* context.progress({ sessionID: child.id, status: "running" })
+              const background = input.background === true || existing !== undefined && (yield* jobs.runningBackground)
+                .some((job) => job.kind === "subagent" && job.childSessionID === child.id)
+              const origin: SessionSubagent.Origin = {
+                parentSessionID: context.sessionID,
+                parentMessageID: context.messageID,
+                toolCallID: context.id,
+                childSessionID: child.id,
+                promptID: SessionMessage.ID.create(),
+                agent: agent.id,
+                description: input.description,
+                resumed: existing !== undefined,
+                background,
+              }
+              // Verify the actual invoking row, including on resume; a child ID alone is not an origin.
+              const owner = yield* sessions.message({ sessionID: context.sessionID, messageID: context.messageID })
+              if (owner?.type !== "assistant" || !owner.content.some((part) =>
+                part.type === "tool" && part.id === context.id && part.name === name && part.state.status === "running"))
+                return yield* new ToolFailure({ message: "Subagent invocation is no longer current" })
+              yield* context.progress({ sessionID: child.id, status: "running", experimental: { subagent: origin } })
+              yield* sessions.bindSubagent(origin)
 
               // Standard prompt admission outside the job: Job.start joining a running child skips
               // its run effect, and the default wake starts an idle child or steers a running one.
               yield* sessions
                 .prompt({
                   sessionID: child.id,
+                  id: origin.promptID,
+                  metadata: { experimental: { subagent: origin } },
                   text:
                     existing === undefined
                       ? ["You are a subagent spawned by another session.", input.prompt].join("\n")
@@ -222,6 +244,9 @@ export const Plugin = {
                     (error) => new ToolFailure({ message: `Failed to prompt subagent: ${child.id}`, error }),
                   ),
                 )
+              yield* sessions.setMetadata({ sessionID: child.id,
+                metadata: { ...child.metadata, experimental: { subagent: origin } } })
+                .pipe(Effect.mapError((error) => new ToolFailure({ message: "Failed to record subagent origin", error })))
 
               const recovery = {
                 kind: "subagent" as const,
@@ -229,12 +254,13 @@ export const Plugin = {
                 childSessionID: child.id,
                 agent: agent.name,
                 description: input.description,
+                experimental: { subagent: origin },
               }
               yield* subagents.start(recovery)
 
               if (background) {
                 yield* subagents.background(recovery)
-                return backgroundResult(child.id)
+                return { ...backgroundResult(child.id), origin }
               }
 
               const result = yield* jobs.block({ id: child.id, sessionID: context.sessionID }).pipe(
@@ -245,8 +271,10 @@ export const Plugin = {
                 ),
               )
               if (result?.type === "backgrounded") {
+                yield* context.progress({ sessionID: child.id, status: "running", experimental: { subagent: { ...origin, background: true } } })
+                yield* sessions.bindSubagent({ ...origin, background: true })
                 yield* subagents.notify(recovery, result.info.started_at)
-                return backgroundResult(child.id)
+                return { ...backgroundResult(child.id), origin: { ...origin, background: true } }
               }
               // Failure surfaces keep the sessionID visible so the model can continue the child.
               if (result?.info.status === "error")
@@ -255,19 +283,23 @@ export const Plugin = {
                 })
               if (result?.info.status === "cancelled")
                 return yield* new ToolFailure({ message: `Subagent cancelled (sessionID: ${child.id})` })
+              const receipt = yield* sessions.subagent(context.sessionID, context.messageID, context.id)
+              if (!result || receipt?.status !== "completed")
+                return yield* new ToolFailure({ message: `Subagent invocation did not complete (sessionID: ${child.id}, state: ${receipt?.status ?? "unavailable"})` })
               return {
                 sessionID: child.id,
                 status: "completed" as const,
-                output: result?.info.output ?? SubagentCompletion.NO_TEXT,
+                output: receipt?.output ?? SubagentCompletion.NO_TEXT,
+                origin,
               }
             }).pipe(
               Effect.map((output) => ({
-                output,
+                output: { sessionID: output.sessionID, status: output.status, output: output.output },
                 content:
                   output.status === "completed"
                     ? `<subagent sessionID="${output.sessionID}" state="completed">\n${output.output}\n</subagent>`
                     : output.output,
-                metadata: { sessionID: output.sessionID, status: output.status },
+                metadata: { sessionID: output.sessionID, status: output.status, experimental: { subagent: output.origin } },
               })),
             ),
         }),

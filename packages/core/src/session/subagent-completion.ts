@@ -3,7 +3,7 @@ export * as SubagentCompletion from "./subagent-completion.js"
 import { Effect } from "effect"
 import type { Job } from "../job.js"
 import type { Session } from "../session.js"
-import type { SessionMessage } from "./message.js"
+import { SessionMessage } from "./message.js"
 
 export const NO_TEXT = "Subagent completed without a text response."
 
@@ -19,7 +19,7 @@ export function text(message: SessionMessage.Info | undefined) {
 }
 
 export const deliver = Effect.fnUntraced(function* (
-  sessions: Pick<Session.Interface, "synthetic">,
+  sessions: Pick<Session.Interface, "synthetic" | "subagent">,
   jobs: Pick<Job.Interface, "completeBackground">,
   input: Pick<Job.Info, "status" | "output" | "error" | "notificationID"> & {
     recovery: Extract<Job.Recovery, { kind: "subagent" }>
@@ -28,19 +28,26 @@ export const deliver = Effect.fnUntraced(function* (
 ) {
   if (input.status === "running") return
   const recovery = input.recovery
+  const origin = recovery.experimental?.subagent
+  const receipt = origin ? yield* sessions.subagent(origin.parentSessionID, origin.parentMessageID, origin.toolCallID) : undefined
+  // Joined jobs may span several admitted follow-ups. Their cached output is not a per-invocation result.
+  const status = origin ? receipt?.status === "completed" ? "completed"
+    : receipt?.status === "interrupted" || receipt?.status === "superseded" ? "cancelled" : "error" : input.status
   const text =
-    input.status === "completed"
-      ? (input.output ?? NO_TEXT)
-      : input.status === "error"
+    status === "completed"
+      ? ((origin ? receipt?.output : input.output) ?? NO_TEXT)
+      : status === "error"
         ? (input.error ?? "Subagent failed")
-        : "Subagent cancelled"
+        : receipt?.status === "superseded" ? "Subagent invocation superseded by a follow-up." : "Subagent cancelled"
   yield* sessions.synthetic({
-    ...(input.notificationID ? { id: input.notificationID } : {}),
+    ...(origin ? { id: SessionMessage.ID.make(`${origin.promptID}_completion`) }
+      : input.notificationID ? { id: input.notificationID } : {}),
     sessionID: recovery.parentSessionID,
     ...(input.resume === false ? { resume: false } : {}),
     description: recovery.description,
-    text: `<subagent sessionID="${recovery.childSessionID}" state="${input.status}" description="${recovery.description}">\n${text}\n</subagent>`,
-    metadata: { source: "subagent", childID: recovery.childSessionID, agent: recovery.agent, state: input.status },
+    text: `<subagent sessionID="${recovery.childSessionID}" state="${status}" description="${recovery.description}">\n${text}\n</subagent>`,
+    metadata: { source: "subagent", childID: recovery.childSessionID, agent: recovery.agent, state: status,
+      ...(recovery.experimental ? { experimental: recovery.experimental } : {}) },
   })
   if (input.notificationID) yield* jobs.completeBackground(input.notificationID)
 })

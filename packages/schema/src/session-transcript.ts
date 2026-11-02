@@ -20,12 +20,14 @@ export const Region = Schema.Struct({
   precedingID: SessionMessage.ID.pipe(optional),
 }).annotate({ identifier: "Session.Transcript.Region" })
 export interface Region extends Schema.Schema.Type<typeof Region> {}
+export const Todo = Schema.Struct({ content: Schema.String, status: Schema.String })
 export const View = Schema.Struct({
   through: Schema.Int,
   session: Session.Info,
   inbox: Schema.Array(Schema.Struct({ seq: Schema.Int, item: SessionInbox.Info })),
   regions: Schema.Array(Region),
   current: Schema.Array(Entry),
+  todos: Schema.Array(Todo),
 }).annotate({ identifier: "Session.Transcript.View" })
 export interface View extends Schema.Schema.Type<typeof View> {}
 export const Body = Schema.Struct({

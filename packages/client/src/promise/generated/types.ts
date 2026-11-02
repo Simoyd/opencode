@@ -459,6 +459,18 @@ export type SessionTranscriptRegion = {
   precedingID?: SessionMessageID
 }
 
+export type SessionSubagentOrigin = {
+  parentSessionID: SessionID
+  parentMessageID: SessionMessageID
+  toolCallID: string
+  childSessionID: SessionID
+  promptID: SessionMessageID
+  agent: string
+  description: string
+  resumed: boolean
+  background: boolean
+}
+
 export type UsageLimitsBudgetModel = { providerID: ProviderID; modelID: string; name: string; spent?: MoneyUSD }
 
 export type FileSystemEntry = { path: RelativePath; type: "file" | "directory" }
@@ -1070,6 +1082,22 @@ export type ModelVariant = {
 
 export type PermissionRuleset = Array<PermissionRule>
 
+export type SessionSubagentReceipt = {
+  origin: SessionSubagentOrigin
+  through: number
+  current: boolean
+  routing: boolean
+  status: "pending" | "running" | "completed" | "error" | "interrupted" | "superseded"
+  started?: number
+  completed?: number
+  output?: string
+  messageCount: number
+  partCount: number
+  toolCount: number
+  tools: Array<{ messageID: SessionMessageID; id: string; name: string; status: string; title?: string }>
+  retry?: number
+}
+
 export type UsageLimitsBudget = {
   id: string
   limit: MoneyUSD
@@ -1533,6 +1561,21 @@ export type SessionToolCalled = {
     input: { [x: string]: any }
     executed: boolean
     native?: SessionMessageNative1
+  }
+}
+
+export type SessionToolSubagentBound = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.tool.subagent.bound"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: {
+    sessionID: SessionID
+    assistantMessageID: SessionMessageID
+    id: string
+    experimental: { subagent: SessionSubagentOrigin }
   }
 }
 
@@ -2779,6 +2822,7 @@ export type SessionTranscriptView = {
   inbox: Array<{ seq: number; item: SessionInboxInfo }>
   regions: Array<SessionTranscriptRegion>
   current: Array<{ seq: number; message: SessionMessageInfo }>
+  todos: Array<{ content: string; status: string }>
 }
 
 export type SessionTranscriptBody = {
@@ -2837,6 +2881,7 @@ export type SessionEventDurable =
   | SessionToolInputStarted
   | SessionToolInputEnded
   | SessionToolCalled
+  | SessionToolSubagentBound
   | SessionToolSuccess
   | SessionToolFailed
   | SessionRetryScheduled
@@ -2899,6 +2944,7 @@ export type V2Event =
   | SessionToolInputDelta
   | SessionToolInputEnded
   | SessionToolCalled
+  | SessionToolSubagentBound
   | SessionToolProgress
   | SessionToolSuccess
   | SessionToolFailed
@@ -3883,6 +3929,36 @@ export type ExperimentalSessionTranscriptInput = { readonly sessionID: string }
 
 export type ExperimentalSessionTranscriptOutput = { data: SessionTranscriptView }["data"]
 
+export type ExperimentalSessionSubagentInput = {
+  readonly sessionID: string
+  readonly messageID: string
+  readonly toolCallID: string
+}
+
+export type ExperimentalSessionSubagentOutput = { data: SessionSubagentReceipt | null }["data"]
+
+export type ExperimentalSessionSubagentReplyInput = {
+  readonly sessionID: string
+  readonly messageID: string
+  readonly toolCallID: string
+  readonly promptID: string
+  readonly interaction:
+    | {
+        readonly kind: "permission"
+        readonly id: string
+        readonly decision: "once" | "always" | "reject"
+        readonly message?: string
+      }
+    | {
+        readonly kind: "form"
+        readonly id: string
+        readonly answer: { readonly [x: string]: string | number | boolean | ReadonlyArray<string> }
+      }
+    | { readonly kind: "dismiss"; readonly id: string }
+}
+
+export type ExperimentalSessionSubagentReplyOutput = void
+
 export type ExperimentalSessionTranscriptRegionInput = { readonly sessionID: string; readonly messageID: string }
 
 export type ExperimentalSessionTranscriptRegionOutput = { data: SessionTranscriptBody }["data"]
@@ -4398,6 +4474,7 @@ export type EventSubscribeInput = {
         | "session.tool.input.delta"
         | "session.tool.input.ended"
         | "session.tool.called"
+        | "session.tool.subagent.bound"
         | "session.tool.progress"
         | "session.tool.success"
         | "session.tool.failed"

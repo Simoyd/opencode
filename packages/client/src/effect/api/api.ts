@@ -593,10 +593,71 @@ export type ExperimentalSessionTranscriptOutput = {
     readonly precedingID?: SessionMessage.ID | undefined
   }>
   readonly current: ReadonlyArray<{ readonly seq: number; readonly message: SessionMessage.Info }>
+  readonly todos: ReadonlyArray<{ readonly content: string; readonly status: string }>
 }
 export type ExperimentalSessionTranscriptOperation<E = never> = (
   input: ExperimentalSessionTranscriptInput,
 ) => Effect.Effect<ExperimentalSessionTranscriptOutput, E>
+
+export type ExperimentalSessionSubagentInput = {
+  readonly sessionID: Session.ID
+  readonly messageID: SessionMessage.ID
+  readonly toolCallID: string
+}
+export type ExperimentalSessionSubagentOutput = {
+  readonly origin: {
+    readonly parentSessionID: Session.ID
+    readonly parentMessageID: SessionMessage.ID
+    readonly toolCallID: string
+    readonly childSessionID: Session.ID
+    readonly promptID: SessionMessage.ID
+    readonly agent: string
+    readonly description: string
+    readonly resumed: boolean
+    readonly background: boolean
+  }
+  readonly through: number
+  readonly current: boolean
+  readonly routing: boolean
+  readonly status: "pending" | "running" | "completed" | "error" | "interrupted" | "superseded"
+  readonly started?: number | undefined
+  readonly completed?: number | undefined
+  readonly output?: string | undefined
+  readonly messageCount: number
+  readonly partCount: number
+  readonly toolCount: number
+  readonly tools: ReadonlyArray<{
+    readonly messageID: SessionMessage.ID
+    readonly id: string
+    readonly name: string
+    readonly status: string
+    readonly title?: string | undefined
+  }>
+  readonly retry?: number | undefined
+} | null
+export type ExperimentalSessionSubagentOperation<E = never> = (
+  input: ExperimentalSessionSubagentInput,
+) => Effect.Effect<ExperimentalSessionSubagentOutput, E>
+
+export type ExperimentalSessionSubagentReplyInput = {
+  readonly sessionID: Session.ID
+  readonly messageID: SessionMessage.ID
+  readonly toolCallID: string
+  readonly promptID: SessionMessage.ID
+  readonly interaction:
+    | {
+        readonly kind: "permission"
+        readonly id: Permission.ID
+        readonly decision: "once" | "always" | "reject"
+        readonly message?: string
+      }
+    | { readonly kind: "form"; readonly id: Form.ID; readonly answer: Form.Answer }
+    | { readonly kind: "dismiss"; readonly id: Form.ID }
+}
+export type ExperimentalSessionSubagentReplyOutput = void
+export type ExperimentalSessionSubagentReplyOperation<E = never> = (
+  input: ExperimentalSessionSubagentReplyInput,
+) => Effect.Effect<ExperimentalSessionSubagentReplyOutput, E>
 
 export type ExperimentalSessionTranscriptRegionInput = {
   readonly sessionID: Session.ID
@@ -1211,6 +1272,34 @@ export type ExperimentalSessionLogOutput =
           readonly id: Event.ID
           readonly created: number
           readonly metadata?: { readonly [x: string]: unknown } | undefined
+          readonly type: "session.tool.subagent.bound"
+          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
+          readonly location?:
+            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
+            | undefined
+          readonly data: {
+            readonly sessionID: Session.ID
+            readonly assistantMessageID: SessionMessage.ID
+            readonly id: string
+            readonly experimental: {
+              readonly subagent: {
+                readonly parentSessionID: Session.ID
+                readonly parentMessageID: SessionMessage.ID
+                readonly toolCallID: string
+                readonly childSessionID: Session.ID
+                readonly promptID: SessionMessage.ID
+                readonly agent: string
+                readonly description: string
+                readonly resumed: boolean
+                readonly background: boolean
+              }
+            }
+          }
+        }
+      | {
+          readonly id: Event.ID
+          readonly created: number
+          readonly metadata?: { readonly [x: string]: unknown } | undefined
           readonly type: "session.tool.success"
           readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
           readonly location?:
@@ -1488,6 +1577,8 @@ export interface ExperimentalSessionApi<E = never> {
   readonly skill: ExperimentalSessionSkillOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
   readonly transcript: ExperimentalSessionTranscriptOperation<E>
+  readonly subagent: ExperimentalSessionSubagentOperation<E>
+  readonly subagentReply: ExperimentalSessionSubagentReplyOperation<E>
   readonly transcriptRegion: ExperimentalSessionTranscriptRegionOperation<E>
   readonly instructions: {
     readonly entry: {
@@ -2159,6 +2250,7 @@ export type EventSubscribeInput = {
         | "session.tool.input.delta"
         | "session.tool.input.ended"
         | "session.tool.called"
+        | "session.tool.subagent.bound"
         | "session.tool.progress"
         | "session.tool.success"
         | "session.tool.failed"

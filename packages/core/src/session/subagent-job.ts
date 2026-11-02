@@ -28,7 +28,7 @@ const make: Effect.Effect<Interface, never, Session.Service | Job.Service | Scop
   const notifications = new Set<string>()
 
   const notify = Effect.fn("SubagentJob.notify")(function* (recovery: Recovery, startedAt: number) {
-    const key = `${recovery.childSessionID}:${startedAt}`
+    const key = `${recovery.childSessionID}:${recovery.experimental?.subagent.promptID ?? startedAt}`
     if (notifications.has(key)) return
     notifications.add(key)
     yield* Effect.gen(function* () {
@@ -52,6 +52,11 @@ const make: Effect.Effect<Interface, never, Session.Service | Job.Service | Scop
           recovery,
           run: Effect.gen(function* () {
             yield* sessions.resume(recovery.childSessionID)
+            if (recovery.experimental) {
+              const origin = recovery.experimental.subagent
+              const receipt = yield* sessions.subagent(origin.parentSessionID, origin.parentMessageID, origin.toolCallID)
+              return receipt?.output ?? SubagentCompletion.NO_TEXT
+            }
             const messages = yield* sessions.messages({ sessionID: recovery.childSessionID, order: "desc", limit: 20 })
             const assistant = messages.find(
               (message) =>

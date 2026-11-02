@@ -25,6 +25,7 @@ import { SessionInbox } from "./session-inbox.js"
 import { Project } from "./project.js"
 import { SessionFork } from "./session-fork.js"
 import { Permission } from "./permission.js"
+import { SessionSubagent } from "./session-subagent.js"
 
 const Base = {
   sessionID: SessionID,
@@ -521,6 +522,14 @@ export namespace Tool {
   })
   export type Called = typeof Called.Type
 
+  /** Experimental irreducible binding; progress remains ephemeral and terminal events self-contained. */
+  export const SubagentBound = Event.durable({
+    type: "session.tool.subagent.bound",
+    ...options,
+    schema: { ...ToolBase, experimental: Schema.Struct({ subagent: SessionSubagent.Origin }) },
+  })
+  export type SubagentBound = typeof SubagentBound.Type
+
   /** Live replacement metadata for a running tool. */
   export const Progress = Event.ephemeral({
     type: "session.tool.progress",
@@ -707,6 +716,7 @@ export const Definitions = Event.inventory(
   Tool.Input.Delta,
   Tool.Input.Ended,
   Tool.Called,
+  Tool.SubagentBound,
   Tool.Progress,
   Tool.Success,
   Tool.Failed,

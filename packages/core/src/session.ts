@@ -67,6 +67,7 @@ import { Job } from "./job.js"
 import type { Command } from "./command.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { InstructionEntry } from "./session/instruction-entry.js"
+import type { SessionSubagent } from "@opencode/schema/session-subagent"
 
 // get project -> project.locations
 //
@@ -122,6 +123,8 @@ export { DestinationNotFoundError, DestinationNotDirectoryError, DestinationUnav
 export { TurnRangeError }
 
 export interface Interface {
+  readonly bindSubagent: (origin: SessionSubagent.Origin) => Effect.Effect<void>
+  readonly subagent: SessionStore.Interface["subagent"]
   readonly transcript: SessionStore.Interface["transcript"]
   /** A cursor carries the filters of the request that produced it, so filters passed with a cursor are ignored. */
   readonly list: (input?: ListFilter & { readonly limit?: number; readonly cursor?: ListCursor }) => Effect.Effect<
@@ -445,6 +448,9 @@ const layer = Layer.effect(
         return stored?.sessionID === input.sessionID ? stored.message : undefined
       }),
       transcript: store.transcript,
+      subagent: store.subagent,
+      bindSubagent: (origin) => bus.publish(SessionEvent.Tool.SubagentBound, { sessionID: origin.parentSessionID,
+        assistantMessageID: origin.parentMessageID, id: origin.toolCallID, experimental: { subagent: origin } }).pipe(Effect.asVoid),
       context: Effect.fn("Session.context")(function* (sessionID) {
         yield* result.get(sessionID)
         return yield* store.context(sessionID)

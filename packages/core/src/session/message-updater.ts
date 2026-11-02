@@ -340,6 +340,11 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
           }
         })
       },
+      "session.tool.subagent.bound": (event) => updateOwnedAssistant(event.data.assistantMessageID, (draft) => {
+        const match = latestTool(draft, event.data.id)
+        if (match?.name === "subagent" && match.state.status === "running")
+          match.state.metadata = castDraft({ ...match.state.metadata, experimental: event.data.experimental })
+      }),
       // Terminal tool events are self-contained; projection is a direct copy and
       // never reaches into ephemeral progress history.
       "session.tool.success": (event) => {

@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gte, inArray, lt, or, sql } from "drizzle-orm"
 import { Message } from "@opencode/ai/effect"
-import { Effect, Option, Schema } from "effect"
+import { DateTime, Effect, Option, Schema } from "effect"
 import type { Model } from "@opencode/schema/model"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
 import { Database } from "../database/database.js"
@@ -17,6 +17,8 @@ import { SessionTranscript } from "@opencode/schema/session-transcript"
 import { Bus } from "../bus.js"
 import { SessionInbox } from "./inbox.js"
 import { fromRow } from "./info.js"
+import { SessionSubagent } from "@opencode/schema/session-subagent"
+import { JobTable } from "../job/sql.js"
 
 type DatabaseService = Database.Interface["db"]
 
@@ -435,9 +437,93 @@ export const transcript = Effect.fn("SessionHistory.transcript")(function* (
         .from(SessionInboxTable).where(eq(SessionInboxTable.session_id, sessionID))
         .orderBy(asc(SessionInboxTable.enqueued_seq)).all().pipe(Effect.orDie)
       const inbox = inboxRows.map((row) => ({ seq: row.seq, item: pending.get(row.id)! }))
-      return { through, session: fromRow(session), inbox, regions, current: entries } satisfies SessionTranscript.View
+      const todo = yield* db.select({ data: SessionPartTable.data }).from(SessionPartTable)
+        .innerJoin(SessionMessageTable, eq(SessionPartTable.message_id, SessionMessageTable.id))
+        .where(and(visible, eq(SessionPartTable.type, "tool"),
+          sql`json_extract(${SessionPartTable.data}, '$.name') = 'todowrite'`,
+          sql`json_extract(${SessionPartTable.data}, '$.state.status') = 'completed'`))
+        .orderBy(desc(SessionMessageTable.seq), desc(SessionPartTable.ordinal)).limit(1).get().pipe(Effect.orDie)
+      const tool = todo ? decodePartSync(todo.data) : undefined
+      const todos = tool?.type === "tool" && tool.state.status === "completed"
+        ? Schema.decodeUnknownOption(Schema.Array(SessionTranscript.Todo))(tool.state.metadata?.todos) : Option.none()
+      return { through, session: fromRow(session), inbox, regions, current: entries,
+        todos: Option.getOrElse(todos, () => []) } satisfies SessionTranscript.View
     }),
   ).pipe(Effect.orDie)
+})
+
+/** A receipt is derived from ordinary rows, never from a retained duplicate child transcript. */
+export const subagent = Effect.fn("SessionHistory.subagent")(function* (
+  db: DatabaseService, sessionID: SessionSchema.ID, messageID: SessionMessage.ID, toolCallID: string,
+): Effect.fn.Return<SessionSubagent.Receipt | undefined> {
+  return yield* db.transaction(() => Effect.gen(function* () {
+    const owners = yield* db.select().from(SessionMessageTable).where(and(
+      eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, messageID),
+    )).all().pipe(Effect.orDie)
+    const owner = (yield* decodeMessageRows(db, owners))[0]
+    if (owner?.type !== "assistant") return undefined
+    const tool = owner.content.find((part) => part.type === "tool" && part.id === toolCallID)
+    if (tool?.type !== "tool" || tool.name !== "subagent" || tool.state.status === "streaming") return undefined
+    const experimental = tool.state.metadata?.experimental
+    const decoded = Schema.decodeUnknownOption(Schema.Struct({ subagent: SessionSubagent.Origin }))(experimental)
+    if (Option.isNone(decoded)) return undefined
+    const origin = decoded.value.subagent
+    if (origin.parentSessionID !== sessionID || origin.parentMessageID !== messageID || origin.toolCallID !== toolCallID) return undefined
+    const child = yield* db.select().from(SessionTable).where(eq(SessionTable.id, origin.childSessionID)).get().pipe(Effect.orDie)
+    if (child?.parent_id !== sessionID) return undefined
+    const parent = yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
+    if (!parent || child.directory !== parent.directory || child.workspace_id !== parent.workspace_id) return undefined
+    const through = yield* Bus.latestSequence(db, origin.childSessionID)
+    const prompts = yield* db.select().from(SessionMessageTable).where(and(
+      eq(SessionMessageTable.session_id, origin.childSessionID), eq(SessionMessageTable.id, origin.promptID),
+    )).all().pipe(Effect.orDie)
+    const prompt = (yield* decodeMessageRows(db, prompts))[0]
+    const pending = yield* SessionInbox.list(db, origin.childSessionID)
+    const admitted = pending.find((item) => item.id === origin.promptID && item.type === "user")
+    const metadata = prompt?.metadata ?? (admitted?.type === "user" ? admitted.payload.metadata : undefined)
+    const admittedOrigin = Schema.decodeUnknownOption(Schema.Struct({ subagent: SessionSubagent.Origin }))(metadata?.experimental)
+    if (Option.isNone(admittedOrigin) || admittedOrigin.value.subagent.promptID !== origin.promptID
+      || admittedOrigin.value.subagent.parentSessionID !== sessionID
+      || admittedOrigin.value.subagent.parentMessageID !== messageID
+      || admittedOrigin.value.subagent.toolCallID !== toolCallID
+      || admittedOrigin.value.subagent.childSessionID !== origin.childSessionID
+      || admittedOrigin.value.subagent.agent !== origin.agent
+      || admittedOrigin.value.subagent.resumed !== origin.resumed
+      || admittedOrigin.value.subagent.description !== origin.description
+      || admittedOrigin.value.subagent.background && !origin.background) return undefined
+    if (!prompt) return { origin, through, current: false, routing: false, status: "pending", messageCount: 0, partCount: 0, toolCount: 0, tools: [] } satisfies SessionSubagent.Receipt
+    const rows = yield* db.select().from(SessionMessageTable).where(and(
+      eq(SessionMessageTable.session_id, origin.childSessionID), gte(SessionMessageTable.seq, prompts[0].seq),
+    )).orderBy(asc(SessionMessageTable.seq)).all().pipe(Effect.orDie)
+    const all = yield* decodeMessageRows(db, rows)
+    const boundary = all.findIndex((message, index) => index > 0 && (message.type === "user" || message.type === "idle"))
+    const end = boundary < 0 ? undefined : all[boundary]
+    const messages = boundary < 0 ? all : all.slice(0, boundary + (end?.type === "idle" ? 1 : 0))
+    const assistants = messages.filter((message) => message.type === "assistant")
+    const parts = assistants.flatMap((message) => message.content)
+    const tools = parts.filter((part) => part.type === "tool")
+    const last = assistants.findLast((message) => message.time.completed !== undefined && message.error === undefined)
+    const output = last?.content.filter((part) => part.type === "text").map((part) => part.text).join("\n\n")
+    const idle = end?.type === "idle" ? end : undefined
+    const status = idle ? idle.outcome === "succeeded" ? "completed" : idle.outcome === "interrupted" ? "interrupted" : "error"
+      : end?.type === "user" ? "superseded" : "running"
+    const background = yield* db.select({ id: JobTable.id }).from(JobTable).where(and(
+      eq(JobTable.child_session_id, origin.childSessionID), eq(JobTable.status, "running"),
+      sql`json_extract(${JobTable.recovery}, '$.experimental.subagent.promptID') = ${origin.promptID}`,
+    )).limit(1).get().pipe(Effect.orDie)
+    return {
+      origin: background ? { ...origin, background: true } : origin, through, status,
+      current: !all.slice(1).some((message) => message.type === "user") && !pending.some((item) => item.type === "user"),
+      routing: tool.state.status === "running" && !origin.background && !background,
+      started: DateTime.toEpochMillis(prompt.time.created), completed: idle ? DateTime.toEpochMillis(idle.time.created) : undefined,
+      output: status === "completed" ? output : undefined,
+      messageCount: messages.length, partCount: parts.length, toolCount: tools.filter((part) => part.state.status !== "streaming").length,
+      tools: assistants.flatMap((message) => message.content.filter((part) => part.type === "tool").map((part) => ({
+        messageID: message.id, id: part.id, name: part.name, status: part.state.status,
+        title: part.state.status !== "streaming" && typeof part.state.input.description === "string" ? part.state.input.description : undefined }))),
+      retry: assistants.at(-1)?.retry?.attempt,
+    } satisfies SessionSubagent.Receipt
+  })).pipe(Effect.orDie)
 })
 
 export * as SessionHistory from "./history.js"

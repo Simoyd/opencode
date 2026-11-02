@@ -103,6 +103,10 @@ import type {
   ExperimentalSessionWaitOutput,
   ExperimentalSessionTranscriptInput,
   ExperimentalSessionTranscriptOutput,
+  ExperimentalSessionSubagentInput,
+  ExperimentalSessionSubagentOutput,
+  ExperimentalSessionSubagentReplyInput,
+  ExperimentalSessionSubagentReplyOutput,
   ExperimentalSessionTranscriptRegionInput,
   ExperimentalSessionTranscriptRegionOutput,
   ExperimentalSessionInstructionsEntryListInput,
@@ -852,6 +856,26 @@ const EndpointExperimentalSessionTranscript =
       ),
     )
 
+const EndpointExperimentalSessionSubagent =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionSubagentInput) =>
+    preserveEffect<ExperimentalSessionSubagentOutput>()(
+      raw["session.subagent"]({
+        params: { sessionID: input["sessionID"], messageID: input["messageID"], toolCallID: input["toolCallID"] },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalSessionSubagentReply =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionSubagentReplyInput) =>
+    preserveEffect<ExperimentalSessionSubagentReplyOutput>()(
+      raw["session.subagentReply"]({
+        params: { sessionID: input["sessionID"], messageID: input["messageID"], toolCallID: input["toolCallID"] },
+        payload: { promptID: input["promptID"], interaction: input["interaction"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalSessionTranscriptRegion =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionTranscriptRegionInput) =>
     preserveEffect<ExperimentalSessionTranscriptRegionOutput>()(
@@ -909,6 +933,8 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   skill: EndpointExperimentalSessionSkill(raw),
   wait: EndpointExperimentalSessionWait(raw),
   transcript: EndpointExperimentalSessionTranscript(raw),
+  subagent: EndpointExperimentalSessionSubagent(raw),
+  subagentReply: EndpointExperimentalSessionSubagentReply(raw),
   transcriptRegion: EndpointExperimentalSessionTranscriptRegion(raw),
   instructions: {
     entry: {

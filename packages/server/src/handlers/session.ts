@@ -5,7 +5,8 @@ import { SessionTitle } from "@opencode/core/session/title"
 import { SessionTransfer } from "@opencode/core/session/transfer"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { Form } from "@opencode/core/form"
-import { DateTime, Effect, Stream } from "effect"
+import { Permission } from "@opencode/core/permission"
+import { DateTime, Effect, Schema, Stream } from "effect"
 import { HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { SessionMediaMessageResponse } from "@opencode/protocol/groups/message"
@@ -65,6 +66,43 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       )
 
     return handlers
+      .handle("session.subagentReply", Effect.fn(function* (ctx) {
+        const conflict = () => new ConflictError({ resource: ctx.payload.interaction.id, message: "Child invocation or pending interaction is no longer current" })
+        const receipt = yield* session.subagent(ctx.params.sessionID, ctx.params.messageID, ctx.params.toolCallID)
+        if (!receipt || !receipt.current || !receipt.routing || receipt.status !== "running" || receipt.origin.promptID !== ctx.payload.promptID)
+          return yield* conflict()
+        const child = yield* requireSession(receipt.origin.childSessionID)
+        if (child.parentID !== ctx.params.sessionID) return yield* conflict()
+        const owns = (source: { messageID: string; id: string } | undefined) => source !== undefined && receipt.tools.some((tool) =>
+          tool.messageID === source.messageID && tool.id === source.id && tool.status === "running")
+        const interaction = ctx.payload.interaction
+        if (interaction.kind === "permission") {
+          const permissions = yield* Permission.Service
+          const request = yield* permissions.get(interaction.id)
+          if (!request || request.sessionID !== child.id || request.source?.type !== "tool" || !owns(request.source)) return yield* conflict()
+          // Never use native project-wide 'always' for parent-routed session approvals.
+          if (interaction.decision === "always") {
+            yield* session.setPermissions({ sessionID: child.id, permissions: [
+              ...(child.permissions ?? []),
+              ...(request.save ?? request.resources).map((resource) => ({ action: request.action, resource, effect: "allow" as const })),
+            ] }).pipe(Effect.mapError(conflict))
+          }
+          yield* permissions.reply({ requestID: interaction.id, reply: interaction.decision === "reject" ? "reject" : "once", message: interaction.message })
+            .pipe(Effect.mapError(conflict))
+          return HttpApiSchema.NoContent.make()
+        }
+        const forms = yield* Form.Service
+        const form = yield* forms.get(interaction.id).pipe(Effect.mapError(conflict))
+        const source = Schema.decodeUnknownOption(Schema.Struct({ messageID: Schema.String, id: Schema.String }))(form.metadata?.tool)
+        if (form.sessionID !== child.id || source._tag !== "Some" || !owns(source.value)) return yield* conflict()
+        yield* (interaction.kind === "dismiss" ? forms.cancel(interaction.id) : forms.reply({ id: interaction.id, answer: interaction.answer }))
+          .pipe(Effect.mapError(conflict))
+        return HttpApiSchema.NoContent.make()
+      }))
+      .handle("session.subagent", Effect.fn(function* (ctx) {
+        yield* requireSession(ctx.params.sessionID)
+        return { data: (yield* session.subagent(ctx.params.sessionID, ctx.params.messageID, ctx.params.toolCallID)) ?? null }
+      }))
       .handle("session.transcript", Effect.fn(function* (ctx) {
         yield* requireSession(ctx.params.sessionID)
         const data = yield* session.transcript(ctx.params.sessionID)

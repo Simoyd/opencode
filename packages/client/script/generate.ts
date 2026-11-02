@@ -53,19 +53,19 @@ import { Effect, Schema } from "effect"
 import { fileURLToPath } from "url"
 
 // These endpoints were born experimental; they have no former stable SDK path to preserve.
-const withoutTranscriptAliases = (contract: ReturnType<typeof compile>) => ({
+const withoutNewExperimentalAliases = (contract: ReturnType<typeof compile>) => ({
   ...contract,
   aliases: contract.aliases?.filter((alias) =>
-    alias.endpoint.endpoint.identifier !== "session.transcript" && alias.endpoint.endpoint.identifier !== "session.transcriptRegion"),
+    !["session.transcript", "session.transcriptRegion", "session.subagent", "session.subagentReply"].includes(alias.endpoint.endpoint.identifier)),
 })
 
-const promiseContract = withoutTranscriptAliases(compile(ClientApi, {
+const promiseContract = withoutNewExperimentalAliases(compile(ClientApi, {
   groupNames,
   omitEndpoints: promiseOmitEndpoints,
   namespace: clientNamespace,
   aliases: true,
 }))
-const effectContract = withoutTranscriptAliases(compile(ClientApi, {
+const effectContract = withoutNewExperimentalAliases(compile(ClientApi, {
   groupNames,
   omitEndpoints: effectOmitEndpoints,
   namespace: clientNamespace,

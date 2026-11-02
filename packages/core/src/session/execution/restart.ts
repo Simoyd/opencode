@@ -174,6 +174,14 @@ export const layer = (options?: Options) =>
           yield* jobs.completeBackground(background.notificationID)
           return
         }
+        if (recovery.experimental) {
+          const origin = recovery.experimental.subagent
+          const receipt = yield* store.subagent(origin.parentSessionID, origin.parentMessageID, origin.toolCallID)
+          if (!receipt || receipt.origin.promptID !== origin.promptID || !receipt.current) {
+            yield* jobs.completeBackground(background.notificationID)
+            return
+          }
+        }
 
         const notify = Effect.fnUntraced(function* (result: Pick<Job.Background, "status" | "output" | "error">) {
           yield* SubagentCompletion.deliver(sessions, jobs, {
@@ -201,14 +209,16 @@ export const layer = (options?: Options) =>
           notificationID: background.notificationID,
           recovery,
           run: execution.resume(recovery.childSessionID).pipe(
-            Effect.andThen(store.context(recovery.childSessionID)),
-            Effect.map((messages) => {
-              const assistant = messages.findLast(
-                (message) =>
-                  message.type === "assistant" && message.time.completed !== undefined && message.error === undefined,
-              )
-              return SubagentCompletion.text(assistant)
-            }),
+            Effect.andThen(Effect.gen(function* () {
+              if (recovery.experimental) {
+                const origin = recovery.experimental.subagent
+                const receipt = yield* store.subagent(origin.parentSessionID, origin.parentMessageID, origin.toolCallID)
+                return receipt?.output ?? SubagentCompletion.NO_TEXT
+              }
+              const messages = yield* store.context(recovery.childSessionID)
+              return SubagentCompletion.text(messages.findLast((message) =>
+                message.type === "assistant" && message.time.completed !== undefined && message.error === undefined))
+            })),
           ),
         })
         yield* jobs.background(background.id)

@@ -38,6 +38,7 @@ import { FileDiff } from "@opencode/schema/file-diff"
 import { Form } from "@opencode/schema/form"
 import { PublicSessionMessage } from "./message.js"
 import { SessionTranscript } from "@opencode/schema/session-transcript"
+import { SessionSubagent } from "@opencode/schema/session-subagent"
 
 const SessionActive = Schema.Struct({
   type: Schema.Literal("running"),
@@ -533,6 +534,28 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       }).annotateMerge(OpenApi.annotations({
         identifier: "experimental.session.transcript",
         description: "Experimental: may change without compatibility guarantees. Atomic current transcript and body-free compaction descriptors in canonical sequence order.",
+      })),
+      HttpApiEndpoint.get("session.subagent", "/api/experimental/session/:sessionID/subagent/:messageID/:toolCallID", {
+        params: { sessionID: Session.ID, messageID: SessionMessage.ID, toolCallID: Schema.String },
+        success: Schema.Struct({ data: Schema.NullOr(SessionSubagent.Receipt) }),
+        error: SessionNotFoundError,
+      }).annotateMerge(OpenApi.annotations({
+        identifier: "experimental.session.subagent",
+        description: "Experimental: may change without compatibility guarantees. Exact child invocation activity and terminal receipt derived from canonical native rows.",
+      })),
+      HttpApiEndpoint.post("session.subagentReply", "/api/experimental/session/:sessionID/subagent/:messageID/:toolCallID/interaction", {
+        params: { sessionID: Session.ID, messageID: SessionMessage.ID, toolCallID: Schema.String },
+        payload: Schema.Struct({ promptID: SessionMessage.ID, interaction: Schema.Union([
+          Schema.Struct({ kind: Schema.Literal("permission"), id: Permission.ID,
+            decision: Schema.Literals(["once", "always", "reject"]), message: Schema.optionalKey(Schema.String) }),
+          Schema.Struct({ kind: Schema.Literal("form"), id: Form.ID, answer: Form.Answer }),
+          Schema.Struct({ kind: Schema.Literal("dismiss"), id: Form.ID }),
+        ]) }),
+        success: HttpApiSchema.NoContent,
+        error: [SessionNotFoundError, ConflictError],
+      }).middleware(sessionLocationMiddleware).annotateMerge(OpenApi.annotations({
+        identifier: "experimental.session.subagentReply",
+        description: "Experimental: may change without compatibility guarantees. Respond only to a pending request in the exact current foreground invocation. Always grants remain child-session local.",
       })),
       HttpApiEndpoint.get("session.transcriptRegion", "/api/experimental/session/:sessionID/transcript/:messageID", {
         params: { sessionID: Session.ID, messageID: SessionMessage.ID },
