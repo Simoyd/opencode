@@ -54,6 +54,7 @@ const session = (
   summary_files: null,
   summary_diffs: null,
   metadata: null,
+  staged_context: null,
   cost: 99,
   tokens_input: 99,
   tokens_output: 99,

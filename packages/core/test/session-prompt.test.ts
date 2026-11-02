@@ -872,7 +872,7 @@ describe("Session.prompt", () => {
       const publicEvents = (input: { sessionID: Session.ID; after?: number }) =>
         session
           .log({ ...input, follow: true })
-          .pipe(Stream.filter((item): item is SessionEvent.DurableEvent => !Bus.isSynced(item)))
+          .pipe(Stream.filter((item): item is SessionEvent.LogEvent => !Bus.isSynced(item)))
       const fiber = yield* publicEvents({ sessionID }).pipe(Stream.take(4), Stream.runCollect, Effect.forkScoped)
       yield* Effect.yieldNow
 

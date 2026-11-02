@@ -147,6 +147,12 @@ describe("public event manifest", () => {
         "session.reasoning.started.1",
         "session.reasoning.ended.1",
         "session.retry.scheduled.1",
+        "session.retry.changed.1",
+        "session.tool.subagent.bound.1",
+        "session.context.staged.1",
+        "session.context.cleared.1",
+        "session.context.consumed.1",
+        "session.context.visible.1",
         "session.compaction.started.1",
         "session.compaction.ended.1",
         "session.compaction.failed.1",
@@ -160,10 +166,13 @@ describe("public event manifest", () => {
       ...SessionEvent.Definitions.filter((definition) => definition.durability === "durable"),
       SessionEvent.UsageRecorded,
       SessionEvent.MessageContentUpdated,
+      SessionEvent.ContextStaged,
     ])
     expect(SessionEvent.UsageRecorded.durability).toBe("durable")
     expect(EventManifest.Durable.get("session.usage.recorded.1")).toBe(SessionEvent.UsageRecorded)
     expect(SessionEvent.Definitions).not.toContain(SessionEvent.UsageRecorded)
+    expect(EventManifest.ServerDefinitions).not.toContain(SessionEvent.ContextStaged)
+    expect(EventManifest.ServerDefinitions).toContain(SessionEvent.ContextStatus)
     expect(EventManifest.Definitions).not.toContain(SessionEvent.UsageRecorded)
     expect(EventManifest.ServerDefinitions).not.toContain(SessionEvent.UsageRecorded)
     expect(EventManifest.Latest.has("session.usage.recorded")).toBe(false)

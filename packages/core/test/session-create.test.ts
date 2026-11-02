@@ -90,7 +90,7 @@ const id = Session.ID.create()
 const logEvents = (session: Session.Interface, sessionID: Session.ID, follow?: boolean) =>
   session
     .log({ sessionID, follow })
-    .pipe(Stream.filter((item): item is SessionEvent.DurableEvent => !Bus.isSynced(item)))
+    .pipe(Stream.filter((item): item is SessionEvent.LogEvent => !Bus.isSynced(item)))
 
 const assertCreateInputTypes = (session: Session.Interface) => {
   // @ts-expect-error location or parentID is required.

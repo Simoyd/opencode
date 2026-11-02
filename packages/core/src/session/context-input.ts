@@ -7,6 +7,7 @@ import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
 import { SessionEvent } from "./event.js"
 import { SessionMessageTable, SessionTable } from "./sql.js"
+import { AbsolutePath } from "../schema.js"
 import type { SessionSchema } from "./schema.js"
 
 type DB = Database.Interface["db"]
@@ -45,7 +46,13 @@ export const publishStatus = Effect.fn("SessionContextInput.publishStatus")(func
   db: DB, bus: Bus.Interface, sessionID: SessionSchema.ID,
 ) {
   const value = yield* read(db, sessionID)
-  yield* bus.publish(SessionEvent.ContextStatus, { sessionID, status: value })
+  // Projector observers run globally, without an ambient Location service. Public
+  // session clients route by the canonical envelope location, not by guessing it.
+  const owner = yield* db.select({ directory: SessionTable.directory, workspaceID: SessionTable.workspace_id })
+    .from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
+  if (owner) yield* bus.publish(SessionEvent.ContextStatus, { sessionID, status: value }, {
+    location: { directory: AbsolutePath.make(owner.directory), ...(owner.workspaceID ? { workspaceID: owner.workspaceID } : {}) },
+  })
   return value
 })
 
