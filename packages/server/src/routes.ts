@@ -11,6 +11,7 @@ import { EventLogger } from "@opencode/core/event-logger"
 import { FileSystemSearch } from "@opencode/core/filesystem/search"
 import { Credential } from "@opencode/core/credential"
 import { Config } from "@opencode/core/config"
+import { ConfigPluginSource } from "@opencode/core/config/plugin/source"
 import { PermissionSaved } from "@opencode/core/permission/saved"
 import { PtyTicket } from "@opencode/core/pty/ticket"
 import { PersistentPty } from "@opencode/core/persistent-pty"
@@ -123,6 +124,9 @@ function makeRoutes<AuthError, AuthServices>(
   instances?: InstanceNode,
 ) {
   const standard: LayerNode.Replacements = [
+    ...(options.experimental?.externalPlugins === false
+      ? [ConfigPluginSource.node.replace(ConfigPluginSource.empty)]
+      : []),
     Database.node.replace(Database.configured(options.database)),
     PersistentPty.node.replace(PersistentPty.configured(options.pty)),
     Bus.node.replace(Bus.configured({ persist: options.events?.persist })),

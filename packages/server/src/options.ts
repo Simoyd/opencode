@@ -16,6 +16,12 @@ export const ServerOptions = Schema.Struct({
   password: Schema.optional(Schema.String),
   cors: Schema.optional(Schema.Array(Schema.String)),
   simulation: Schema.optional(Schema.Boolean),
+  experimental: Schema.optional(
+    Schema.Struct({
+      /** Experimental: may change without compatibility guarantees. Built-in plugins remain enabled. */
+      externalPlugins: Schema.optional(Schema.Boolean),
+    }),
+  ),
   database: Schema.optional(Database.Options),
   pty: Schema.optional(PersistentPty.Options),
   events: Schema.optional(

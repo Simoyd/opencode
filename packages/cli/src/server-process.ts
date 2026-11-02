@@ -116,6 +116,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           password,
           pty: { handoff },
           simulation: truthy(process.env.OPENCODE_SIMULATE),
+          experimental: { externalPlugins: !truthy(process.env.OPENCODE_PURE) },
           database: {
             path: databasePath(global.data),
           },
