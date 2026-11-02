@@ -93,37 +93,41 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           return yield* conflict()
         const child = yield* requireSession(receipt.origin.childSessionID)
         if (child.parentID !== ctx.params.sessionID) return yield* conflict()
-        const owns = (source: { messageID: string; id: string } | undefined) => source !== undefined && receipt.tools.some((tool) =>
-          tool.messageID === source.messageID && tool.id === source.id && tool.status === "running")
-        const interaction = ctx.payload.interaction
-        if (interaction.kind === "permission") {
-          const permissions = yield* Permission.Service
-          const request = yield* permissions.get(interaction.id)
-          if (!request || request.sessionID !== child.id || request.source?.type !== "tool" || !owns(request.source)
-            // Compare the public wire facts: service-owned optional keys may contain
-            // undefined, whereas HTTP necessarily omits them.
-            || !Schema.toEquivalence(Permission.Request)(
-              Schema.decodeUnknownSync(Schema.fromJsonString(Permission.Request))(JSON.stringify(request)), interaction.request)) return yield* conflict()
-          // Never use native project-wide 'always' for parent-routed session approvals.
-          if (interaction.decision === "always") {
-            yield* session.setPermissions({ sessionID: child.id, permissions: [
-              ...(child.permissions ?? []),
-              ...(request.save ?? request.resources).map((resource) => ({ action: request.action, resource, effect: "allow" as const, experimental: { inherit: false } })),
-            ] }).pipe(Effect.mapError(conflict))
+        // The route is parent-scoped, but pending permissions/forms belong to the child's
+        // actual Location. Parent and child may move independently between invocations.
+        return yield* Effect.gen(function* () {
+          const owns = (source: { messageID: string; id: string } | undefined) => source !== undefined && receipt.tools.some((tool) =>
+            tool.messageID === source.messageID && tool.id === source.id && tool.status === "running")
+          const interaction = ctx.payload.interaction
+          if (interaction.kind === "permission") {
+            const permissions = yield* Permission.Service
+            const request = yield* permissions.get(interaction.id)
+            if (!request || request.sessionID !== child.id || request.source?.type !== "tool" || !owns(request.source)
+              // Compare the public wire facts: service-owned optional keys may contain
+              // undefined, whereas HTTP necessarily omits them.
+              || !Schema.toEquivalence(Permission.Request)(
+                Schema.decodeUnknownSync(Schema.fromJsonString(Permission.Request))(JSON.stringify(request)), interaction.request)) return yield* conflict()
+            // Never use native project-wide 'always' for parent-routed session approvals.
+            if (interaction.decision === "always") {
+              yield* session.setPermissions({ sessionID: child.id, permissions: [
+                ...(child.permissions ?? []),
+                ...(request.save ?? request.resources).map((resource) => ({ action: request.action, resource, effect: "allow" as const, experimental: { inherit: false } })),
+              ] }).pipe(Effect.mapError(conflict))
+            }
+            yield* permissions.reply({ requestID: interaction.id, reply: interaction.decision === "reject" ? "reject" : "once", message: interaction.message })
+              .pipe(Effect.mapError(conflict))
+            return HttpApiSchema.NoContent.make()
           }
-          yield* permissions.reply({ requestID: interaction.id, reply: interaction.decision === "reject" ? "reject" : "once", message: interaction.message })
+          const forms = yield* Form.Service
+          const form = yield* forms.get(interaction.id).pipe(Effect.mapError(conflict))
+          const source = Schema.decodeUnknownOption(Schema.Struct({ messageID: Schema.String, id: Schema.String }))(form.metadata?.tool)
+          if (form.sessionID !== child.id || source._tag !== "Some" || !owns(source.value)
+            || !Schema.toEquivalence(Form.Info)(
+              Schema.decodeUnknownSync(Schema.fromJsonString(Form.Info))(JSON.stringify(form)), interaction.request)) return yield* conflict()
+          yield* (interaction.kind === "dismiss" ? forms.cancel(interaction.id) : forms.reply({ id: interaction.id, answer: interaction.answer }))
             .pipe(Effect.mapError(conflict))
           return HttpApiSchema.NoContent.make()
-        }
-        const forms = yield* Form.Service
-        const form = yield* forms.get(interaction.id).pipe(Effect.mapError(conflict))
-        const source = Schema.decodeUnknownOption(Schema.Struct({ messageID: Schema.String, id: Schema.String }))(form.metadata?.tool)
-        if (form.sessionID !== child.id || source._tag !== "Some" || !owns(source.value)
-          || !Schema.toEquivalence(Form.Info)(
-            Schema.decodeUnknownSync(Schema.fromJsonString(Form.Info))(JSON.stringify(form)), interaction.request)) return yield* conflict()
-        yield* (interaction.kind === "dismiss" ? forms.cancel(interaction.id) : forms.reply({ id: interaction.id, answer: interaction.answer }))
-          .pipe(Effect.mapError(conflict))
-        return HttpApiSchema.NoContent.make()
+        }).pipe(instances.provide(child), locationErrors)
       }))
       .handle("session.subagent", Effect.fn(function* (ctx) {
         yield* requireSession(ctx.params.sessionID)

@@ -475,7 +475,8 @@ export const subagent = Effect.fn("SessionHistory.subagent")(function* (
     const child = yield* db.select().from(SessionTable).where(eq(SessionTable.id, origin.childSessionID)).get().pipe(Effect.orDie)
     if (child?.parent_id !== sessionID) return undefined
     const parent = yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
-    if (!parent || child.directory !== parent.directory || child.workspace_id !== parent.workspace_id) return undefined
+    // Moving either session changes placement, not the exact invocation or parent identity.
+    if (!parent || child.workspace_id !== parent.workspace_id) return undefined
     const through = yield* Bus.latestSequence(db, origin.childSessionID)
     const prompts = yield* db.select().from(SessionMessageTable).where(and(
       eq(SessionMessageTable.session_id, origin.childSessionID), eq(SessionMessageTable.id, origin.promptID),
