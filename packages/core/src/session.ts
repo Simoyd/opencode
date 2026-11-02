@@ -319,7 +319,7 @@ const layer = Layer.effect(
               // Children inherit metadata and permissions the way they inherit
               // location, so host policies that read them treat the family uniformly.
               metadata: input.metadata ?? parent?.metadata,
-              permissions: input.permissions ?? parent?.permissions,
+              permissions: input.permissions ?? parent?.permissions?.filter((rule) => rule.experimental?.inherit !== false),
               model: input.model,
             },
             { location },

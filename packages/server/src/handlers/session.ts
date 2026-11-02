@@ -108,7 +108,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           if (interaction.decision === "always") {
             yield* session.setPermissions({ sessionID: child.id, permissions: [
               ...(child.permissions ?? []),
-              ...(request.save ?? request.resources).map((resource) => ({ action: request.action, resource, effect: "allow" as const })),
+              ...(request.save ?? request.resources).map((resource) => ({ action: request.action, resource, effect: "allow" as const, experimental: { inherit: false } })),
             ] }).pipe(Effect.mapError(conflict))
           }
           yield* permissions.reply({ requestID: interaction.id, reply: interaction.decision === "reject" ? "reject" : "once", message: interaction.message })

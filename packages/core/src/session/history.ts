@@ -425,9 +425,8 @@ export const transcript = Effect.fn("SessionHistory.transcript")(function* (
       const selected = regionID ? regions.find((region) => region.id === regionID) : undefined
       if (regionID && !selected) return undefined
       const previous = selected ? checkpoints[regions.indexOf(selected) - 1] : checkpoints.at(-1)
-      const lower = previous
-        ? selected ? gte(SessionMessageTable.seq, previous.seq) : sql`${SessionMessageTable.seq} > ${previous.seq}`
-        : undefined
+      // The latest canonical summary is also current continuity, without loading its archived region.
+      const lower = previous ? gte(SessionMessageTable.seq, previous.seq) : undefined
       const rows = yield* db.select().from(SessionMessageTable).where(and(
         visible, lower, selected ? sql`${SessionMessageTable.seq} <= ${selected.seq}` : undefined,
       )).orderBy(asc(SessionMessageTable.seq)).all().pipe(Effect.orDie)

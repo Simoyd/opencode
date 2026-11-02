@@ -27,7 +27,7 @@ export const View = Schema.Struct({
   session: Session.Info,
   inbox: Schema.Array(Schema.Struct({ seq: Schema.Int, item: SessionInbox.Info })),
   regions: Schema.Array(Region),
-  current: Schema.Array(Entry),
+  current: Schema.Array(Entry).annotate({ description: "Current rows, beginning with the latest completed canonical compaction summary when one exists; older region bodies require explicit selection." }),
   todos: Schema.Array(Todo),
   stagedContext: SessionContextInput.Status,
 }).annotate({ identifier: "Session.Transcript.View" })
