@@ -704,11 +704,12 @@ export type ExperimentalSessionSubagentReplyInput = {
     | {
         readonly kind: "permission"
         readonly id: Permission.ID
+        readonly request: Permission.Request
         readonly decision: "once" | "always" | "reject"
         readonly message?: string
       }
-    | { readonly kind: "form"; readonly id: Form.ID; readonly answer: Form.Answer }
-    | { readonly kind: "dismiss"; readonly id: Form.ID }
+    | { readonly kind: "form"; readonly id: Form.ID; readonly request: Form.Info; readonly answer: Form.Answer }
+    | { readonly kind: "dismiss"; readonly id: Form.ID; readonly request: Form.Info }
 }
 export type ExperimentalSessionSubagentReplyOutput = void
 export type ExperimentalSessionSubagentReplyOperation<E = never> = (

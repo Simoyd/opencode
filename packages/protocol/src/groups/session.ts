@@ -579,9 +579,9 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         params: { sessionID: Session.ID, messageID: SessionMessage.ID, toolCallID: Schema.String },
         payload: Schema.Struct({ promptID: SessionMessage.ID, interaction: Schema.Union([
           Schema.Struct({ kind: Schema.Literal("permission"), id: Permission.ID,
-            decision: Schema.Literals(["once", "always", "reject"]), message: Schema.optionalKey(Schema.String) }),
-          Schema.Struct({ kind: Schema.Literal("form"), id: Form.ID, answer: Form.Answer }),
-          Schema.Struct({ kind: Schema.Literal("dismiss"), id: Form.ID }),
+            request: Permission.Request, decision: Schema.Literals(["once", "always", "reject"]), message: Schema.optionalKey(Schema.String) }),
+          Schema.Struct({ kind: Schema.Literal("form"), id: Form.ID, request: Form.Info, answer: Form.Answer }),
+          Schema.Struct({ kind: Schema.Literal("dismiss"), id: Form.ID, request: Form.Info }),
         ]) }),
         success: HttpApiSchema.NoContent,
         error: [SessionNotFoundError, ConflictError],

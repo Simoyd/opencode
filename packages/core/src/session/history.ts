@@ -467,6 +467,7 @@ export const subagent = Effect.fn("SessionHistory.subagent")(function* (
     if (owner?.type !== "assistant") return undefined
     const tool = owner.content.find((part) => part.type === "tool" && part.id === toolCallID)
     if (tool?.type !== "tool" || tool.name !== "subagent" || tool.state.status === "streaming") return undefined
+    if (owner.content.filter((part) => part.type === "tool" && part.id === toolCallID).length !== 1) return undefined
     const experimental = tool.state.metadata?.experimental
     const decoded = Schema.decodeUnknownOption(Schema.Struct({ subagent: SessionSubagent.Origin }))(experimental)
     if (Option.isNone(decoded)) return undefined
@@ -480,6 +481,15 @@ export const subagent = Effect.fn("SessionHistory.subagent")(function* (
     const prompts = yield* db.select().from(SessionMessageTable).where(and(
       eq(SessionMessageTable.session_id, origin.childSessionID), eq(SessionMessageTable.id, origin.promptID),
     )).all().pipe(Effect.orDie)
+    // Revert staging hides rows before they are physically removed. Hidden owners cannot
+    // authorize interaction even when a caller still holds their exact identifiers.
+    for (const [session, row] of [[parent, owners[0]], [child, prompts[0]]] as const) {
+      if (!row || !session.revert || !("messageID" in session.revert)) continue
+      const boundary = yield* db.select({ seq: SessionMessageTable.seq }).from(SessionMessageTable)
+        .where(and(eq(SessionMessageTable.session_id, session.id), eq(SessionMessageTable.id, session.revert.messageID)))
+        .get().pipe(Effect.orDie)
+      if (boundary && row.seq >= boundary.seq) return undefined
+    }
     const prompt = (yield* decodeMessageRows(db, prompts))[0]
     const pending = yield* SessionInbox.list(db, origin.childSessionID)
     const admitted = pending.find((item) => item.id === origin.promptID && item.type === "user")

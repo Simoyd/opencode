@@ -4029,15 +4029,454 @@ export type ExperimentalSessionSubagentReplyInput = {
     | {
         readonly kind: "permission"
         readonly id: string
+        readonly request: {
+          readonly id: string
+          readonly sessionID: string
+          readonly action: string
+          readonly resources: ReadonlyArray<string>
+          readonly save?: ReadonlyArray<string>
+          readonly metadata?: { readonly [x: string]: JsonValue }
+          readonly source?: { readonly type: "tool"; readonly messageID: string; readonly id: string }
+          readonly message?: string
+        }
         readonly decision: "once" | "always" | "reject"
         readonly message?: string
       }
     | {
         readonly kind: "form"
         readonly id: string
-        readonly answer: { readonly [x: string]: string | number | boolean | ReadonlyArray<string> }
+        readonly request: {
+          readonly id: string
+          readonly sessionID: string
+          readonly title: string
+          readonly metadata?: { readonly [x: string]: JsonValue }
+          readonly fields: readonly [
+            (
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "string"
+                  readonly format?: "email" | "uri" | "date" | "date-time"
+                  readonly minLength?: number
+                  readonly maxLength?: number
+                  readonly pattern?: string
+                  readonly placeholder?: string
+                  readonly default?: string
+                  readonly options?: ReadonlyArray<{
+                    readonly value: string
+                    readonly label: string
+                    readonly description?: string
+                  }>
+                  readonly custom?: boolean
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "number"
+                  readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly default?: number | "Infinity" | "-Infinity" | "NaN"
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "integer"
+                  readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly default?: number | "Infinity" | "-Infinity" | "NaN"
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "boolean"
+                  readonly default?: boolean
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "multiselect"
+                  readonly options: ReadonlyArray<{
+                    readonly value: string
+                    readonly label: string
+                    readonly description?: string
+                  }>
+                  readonly minItems?: number
+                  readonly maxItems?: number
+                  readonly custom?: boolean
+                  readonly default?: ReadonlyArray<string>
+                }
+              | {
+                  readonly key: string
+                  readonly type: "external"
+                  readonly url: string
+                  readonly title?: string
+                  readonly description?: string
+                }
+            ),
+            ...Array<
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "string"
+                  readonly format?: "email" | "uri" | "date" | "date-time"
+                  readonly minLength?: number
+                  readonly maxLength?: number
+                  readonly pattern?: string
+                  readonly placeholder?: string
+                  readonly default?: string
+                  readonly options?: ReadonlyArray<{
+                    readonly value: string
+                    readonly label: string
+                    readonly description?: string
+                  }>
+                  readonly custom?: boolean
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "number"
+                  readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly default?: number | "Infinity" | "-Infinity" | "NaN"
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "integer"
+                  readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly default?: number | "Infinity" | "-Infinity" | "NaN"
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "boolean"
+                  readonly default?: boolean
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "multiselect"
+                  readonly options: ReadonlyArray<{
+                    readonly value: string
+                    readonly label: string
+                    readonly description?: string
+                  }>
+                  readonly minItems?: number
+                  readonly maxItems?: number
+                  readonly custom?: boolean
+                  readonly default?: ReadonlyArray<string>
+                }
+              | {
+                  readonly key: string
+                  readonly type: "external"
+                  readonly url: string
+                  readonly title?: string
+                  readonly description?: string
+                }
+            >,
+          ]
+        }
+        readonly answer: {
+          readonly [x: string]: string | number | "Infinity" | "-Infinity" | "NaN" | boolean | ReadonlyArray<string>
+        }
       }
-    | { readonly kind: "dismiss"; readonly id: string }
+    | {
+        readonly kind: "dismiss"
+        readonly id: string
+        readonly request: {
+          readonly id: string
+          readonly sessionID: string
+          readonly title: string
+          readonly metadata?: { readonly [x: string]: JsonValue }
+          readonly fields: readonly [
+            (
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "string"
+                  readonly format?: "email" | "uri" | "date" | "date-time"
+                  readonly minLength?: number
+                  readonly maxLength?: number
+                  readonly pattern?: string
+                  readonly placeholder?: string
+                  readonly default?: string
+                  readonly options?: ReadonlyArray<{
+                    readonly value: string
+                    readonly label: string
+                    readonly description?: string
+                  }>
+                  readonly custom?: boolean
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "number"
+                  readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly default?: number | "Infinity" | "-Infinity" | "NaN"
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "integer"
+                  readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly default?: number | "Infinity" | "-Infinity" | "NaN"
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "boolean"
+                  readonly default?: boolean
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "multiselect"
+                  readonly options: ReadonlyArray<{
+                    readonly value: string
+                    readonly label: string
+                    readonly description?: string
+                  }>
+                  readonly minItems?: number
+                  readonly maxItems?: number
+                  readonly custom?: boolean
+                  readonly default?: ReadonlyArray<string>
+                }
+              | {
+                  readonly key: string
+                  readonly type: "external"
+                  readonly url: string
+                  readonly title?: string
+                  readonly description?: string
+                }
+            ),
+            ...Array<
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "string"
+                  readonly format?: "email" | "uri" | "date" | "date-time"
+                  readonly minLength?: number
+                  readonly maxLength?: number
+                  readonly pattern?: string
+                  readonly placeholder?: string
+                  readonly default?: string
+                  readonly options?: ReadonlyArray<{
+                    readonly value: string
+                    readonly label: string
+                    readonly description?: string
+                  }>
+                  readonly custom?: boolean
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "number"
+                  readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly default?: number | "Infinity" | "-Infinity" | "NaN"
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "integer"
+                  readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly default?: number | "Infinity" | "-Infinity" | "NaN"
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "boolean"
+                  readonly default?: boolean
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "multiselect"
+                  readonly options: ReadonlyArray<{
+                    readonly value: string
+                    readonly label: string
+                    readonly description?: string
+                  }>
+                  readonly minItems?: number
+                  readonly maxItems?: number
+                  readonly custom?: boolean
+                  readonly default?: ReadonlyArray<string>
+                }
+              | {
+                  readonly key: string
+                  readonly type: "external"
+                  readonly url: string
+                  readonly title?: string
+                  readonly description?: string
+                }
+            >,
+          ]
+        }
+      }
 }
 
 export type ExperimentalSessionSubagentReplyOutput = void

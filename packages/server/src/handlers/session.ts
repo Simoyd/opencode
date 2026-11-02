@@ -99,7 +99,8 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         if (interaction.kind === "permission") {
           const permissions = yield* Permission.Service
           const request = yield* permissions.get(interaction.id)
-          if (!request || request.sessionID !== child.id || request.source?.type !== "tool" || !owns(request.source)) return yield* conflict()
+          if (!request || request.sessionID !== child.id || request.source?.type !== "tool" || !owns(request.source)
+            || !Schema.toEquivalence(Permission.Request)(request, interaction.request)) return yield* conflict()
           // Never use native project-wide 'always' for parent-routed session approvals.
           if (interaction.decision === "always") {
             yield* session.setPermissions({ sessionID: child.id, permissions: [
@@ -114,7 +115,8 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         const forms = yield* Form.Service
         const form = yield* forms.get(interaction.id).pipe(Effect.mapError(conflict))
         const source = Schema.decodeUnknownOption(Schema.Struct({ messageID: Schema.String, id: Schema.String }))(form.metadata?.tool)
-        if (form.sessionID !== child.id || source._tag !== "Some" || !owns(source.value)) return yield* conflict()
+        if (form.sessionID !== child.id || source._tag !== "Some" || !owns(source.value)
+          || !Schema.toEquivalence(Form.Info)(form, interaction.request)) return yield* conflict()
         yield* (interaction.kind === "dismiss" ? forms.cancel(interaction.id) : forms.reply({ id: interaction.id, answer: interaction.answer }))
           .pipe(Effect.mapError(conflict))
         return HttpApiSchema.NoContent.make()
