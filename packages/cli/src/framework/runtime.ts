@@ -1,5 +1,6 @@
 import { Effect, FileSystem, Scope } from "effect"
-import { Command } from "effect/cli"
+import { CliConfig, Command, GlobalFlag } from "effect/cli"
+import { Env } from "../env"
 import { PrintLogs } from "../commands/commands"
 import { Spec } from "./spec"
 import { Global } from "@opencode/util/global"
@@ -82,7 +83,17 @@ export function handlers<const Root extends Spec.Any>(root: Root, handlers: Hand
 }
 
 export function run(commands: Spec.Any, handlers: ReadonlyArray<LazyHandler>, options: { readonly version: string }) {
-  return Command.run(provide(commands, handlers).pipe(Command.withGlobalFlags([PrintLogs])), options) as Effect.Effect<
+  return Effect.gen(function* () {
+    const config = yield* CliConfig.CliConfig
+    const privateProfile = yield* Env.privateProfile
+    // Wizard output recursively re-enters Effect's parser, not the owning
+    // launcher's validation. Private clients must not generate bootstrap args.
+    return yield* Command.run(provide(commands, handlers).pipe(Command.withGlobalFlags([PrintLogs])), options).pipe(
+      Effect.provideService(CliConfig.CliConfig, privateProfile
+        ? { ...config, builtIns: config.builtIns.filter((flag) => flag !== GlobalFlag.Wizard) }
+        : config),
+    )
+  }) as Effect.Effect<
     void,
     unknown,
     Command.Environment

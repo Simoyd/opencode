@@ -12,6 +12,11 @@ export const password = Config.Redacted("OPENCODE_PASSWORD").pipe(
   Config.withDefault(undefined),
 )
 
+export const privateProfile = Config.String("OPENCODE_AVALONIA_ENVIRONMENT_ROOT").pipe(
+  Config.withDefault(""),
+  Config.map((root) => root.trim().length > 0),
+)
+
 export function session() {
   return Object.fromEntries(
     Object.entries(process.env).filter(

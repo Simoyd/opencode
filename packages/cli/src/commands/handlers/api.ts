@@ -4,6 +4,7 @@ import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { Service, type Endpoint } from "@opencode/client/effect/service"
 import { ServerConnection } from "../../services/server-connection"
+import { Env } from "../../env"
 
 const methods = new Set(["delete", "get", "head", "options", "patch", "post", "put"])
 
@@ -18,12 +19,20 @@ type OpenApi = {
 export default Runtime.handler(
   Commands.commands.api,
   Effect.fn("cli.api")(function* (input) {
+    const privateProfile = yield* Env.privateProfile
+    // Enforce the owned connection on parsed values, including aliases and
+    // generated input, before constructing any request with owned credentials.
+    if (privateProfile && input.header.length > 0)
+      return yield* Effect.fail(new Error("Private provider setup does not permit custom request headers"))
     const server = yield* ServerConnection.resolve({
       mismatch: "ignore",
     })
     const endpoint = server.endpoint
     const params = Option.getOrElse(input.param, () => ({}))
-    const request = yield* resolveRequest(endpoint, input.request, params)
+    const request = yield* resolveRequest(endpoint, input.request, params, privateProfile)
+    const url = yield* Effect.try(() => new URL(request.path, endpoint.url))
+    if (privateProfile && (url.origin !== new URL(endpoint.url).origin || url.username || url.password))
+      return yield* Effect.fail(new Error("Private provider setup requires the owned server request authority"))
     const headers = new Headers(Service.headers(endpoint))
     for (const header of input.header) {
       const index = header.indexOf(":")
@@ -34,10 +43,11 @@ export default Runtime.handler(
     if (body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json")
 
     const response = yield* Effect.tryPromise(() =>
-      fetch(new URL(request.path, endpoint.url), {
+      fetch(url, {
         method: request.method,
         headers,
         body,
+        redirect: privateProfile ? "error" : "follow",
       }),
     )
     const output = yield* Effect.promise(() => response.text())
@@ -64,12 +74,15 @@ export function rawRequest(input: readonly string[]) {
   return { method: input[0].toUpperCase(), path: input[1] }
 }
 
-function resolveRequest(endpoint: Endpoint, input: readonly string[], params: Record<string, string>) {
+function resolveRequest(endpoint: Endpoint, input: readonly string[], params: Record<string, string>, privateProfile: boolean) {
   const raw = rawRequest(input)
   if (raw) return Effect.succeed(raw)
   if (input.length !== 1) return Effect.fail(new Error("Expected an operation name or an HTTP method and path"))
   return Effect.tryPromise(async () => {
-    const response = await fetch(new URL("/openapi.json", endpoint.url), { headers: Service.headers(endpoint) })
+    const response = await fetch(new URL("/openapi.json", endpoint.url), {
+      headers: Service.headers(endpoint),
+      redirect: privateProfile ? "error" : "follow",
+    })
     if (!response.ok) throw new Error(`Failed to load OpenAPI document: HTTP ${response.status}`)
     return resolveOperation((await response.json()) as OpenApi, input[0], params)
   })
