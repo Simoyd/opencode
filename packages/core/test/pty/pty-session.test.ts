@@ -9,6 +9,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { ShellSelect } from "@opencode/core/shell/select"
 import { location } from "../fixture/location"
 import { testEffect } from "../lib/effect"
+import { withEnv } from "../fixture/env"
 
 type PtyEvent = { type: "created" | "exited" | "deleted"; id: Pty.ID }
 
@@ -86,6 +87,22 @@ const waitForOutput = (output: Queue.Queue<string>, text: string) =>
   )
 
 describe("pty", () => {
+  ptyTest("private PTY children lose owned controls without changing HOME, XDG or provider environment", () =>
+    withEnv({ OPENCODE_AVALONIA_ENVIRONMENT_ROOT: process.env.HOME,
+      OPENCODE_PASSWORD: "synthetic-owned", OPENAI_API_KEY: "synthetic-provider" }, () =>
+      Effect.gen(function* () {
+        const pty = yield* Pty.Service
+        const events = yield* subscribePtyEvents()
+        const expected = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+          OPENAI_API_KEY: "synthetic-provider" }
+        const script = `const expected=${JSON.stringify(expected)}; process.exit(!process.env.OPENCODE_PASSWORD && !process.env.OPENCODE_AVALONIA_ENVIRONMENT_ROOT && Object.entries(expected).every(([k,v])=>process.env[k]===v) ? 0 : 42)`
+        const info = yield* createPty(process.execPath, ["-e", script])
+        expect(yield* waitForEvents(events, info.id, 2)).toEqual(["created", "exited"])
+        expect((yield* pty.get(info.id)).exitCode).toBe(0)
+      }),
+    ),
+  )
+
   it.live("returns typed not found errors for missing sessions", () =>
     Effect.gen(function* () {
       const pty = yield* Pty.Service

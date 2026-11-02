@@ -130,11 +130,16 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
     return path.resolve(opts.cwd)
   })
 
-  const env = (opts: ChildProcess.CommandOptions) =>
-    SidecarEnvironment.userToolEnv(
-      opts.extendEnv || opts.env === undefined ? globalThis.process.env : undefined,
-      opts.env,
+  const env = (opts: ChildProcess.CommandOptions) => {
+    const inherited = opts.extendEnv || opts.env === undefined ? globalThis.process.env : undefined
+    // The fork's private tool boundary must not strip the official CLI's owned
+    // standalone-server credential outside that boundary.
+    if (SidecarEnvironment.isolatedRoot() || SidecarEnvironment.isolatedRoot(opts.env))
+      return SidecarEnvironment.userToolEnv(inherited, opts.env)
+    return Object.fromEntries(
+      Object.entries({ ...inherited, ...opts.env }).filter((entry): entry is [string, string] => entry[1] !== undefined),
     )
+  }
 
   const input = (x: ChildProcess.CommandInput | undefined): NodeChildProcess.IOType | undefined =>
     Stream.isStream(x) ? "pipe" : x
