@@ -1092,13 +1092,15 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
         await Promise.all(
           descendants
             .slice(offset, offset + FAMILY_DISCOVERY_CONCURRENCY)
-            .map((child) => {
+            .map(async (child) => {
+              await hydrateBlockers(next.sdk, child, blockerHydrationEpoch, signal)
               // The active map proves liveness, not whether an unseen terminal was
               // completion or a checkpoint. Read durable status even for unselected tabs.
-              // Like discovery, status hydration must not block unrelated parent interaction.
-              if (next.reconnect && !(child.sessionID in next.active) && !child.hydrated)
+              // Do not race exact-source blocker resolution with transcript rebuilding,
+              // or block unrelated parent interaction on this terminal read.
+              if (!(child.sessionID in next.active) && !child.hydrated && child.blockersHydrated
+                && child.permissions.length === 0 && child.forms.length === 0)
                 void hydrateChild(next.sdk, child, signal)
-              return hydrateBlockers(next.sdk, child, blockerHydrationEpoch, signal)
             }),
         )
       if (!active(signal)) return

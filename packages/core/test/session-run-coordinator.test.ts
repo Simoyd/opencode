@@ -7,6 +7,33 @@ import { testEffect } from "./lib/effect"
 const it = testEffect(Layer.empty)
 
 describe("SessionRunCoordinator", () => {
+  it.effect("preserves the final drain result when a settlement-window wake starts a successor", () =>
+    Effect.gen(function* () {
+      const settling = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const results: string[] = []
+      let drains = 0
+      const coordinator = yield* SessionRunCoordinator.make({
+        drain: () => Effect.sync(() => ++drains === 1 ? "compaction" : "complete"),
+        settled: (_key, exit) => Effect.gen(function* () {
+          if (results.length === 0) {
+            yield* Deferred.succeed(settling, undefined)
+            yield* Deferred.await(release)
+          }
+          if (Exit.isSuccess(exit)) results.push(exit.value)
+        }),
+      })
+      const original = yield* coordinator.run("child").pipe(Effect.forkChild)
+      yield* Deferred.await(settling)
+      yield* coordinator.wake("child")
+      yield* Deferred.succeed(release, undefined)
+      expect(yield* Fiber.join(original)).toBeUndefined()
+      yield* coordinator.awaitIdle("child")
+      expect(results).toEqual(["compaction", "complete"])
+      expect(drains).toBe(2)
+    }),
+  )
+
   it.effect("joins concurrent resumes for one key", () =>
     Effect.gen(function* () {
       const gate = yield* Deferred.make<void>()

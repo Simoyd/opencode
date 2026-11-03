@@ -77,7 +77,7 @@ const locations = Layer.effect(
                     })
                     .pipe(
                       Effect.orDie,
-                      Effect.as(SessionRunner.DrainResult.Complete()),
+                      Effect.as(SessionRunner.DrainResult.Complete({})),
                       Effect.onInterrupt(() => Effect.sleep("5 minutes")),
                     ),
               })

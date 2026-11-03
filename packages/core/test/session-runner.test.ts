@@ -3415,6 +3415,8 @@ describe("SessionRunnerLLM", () => {
       const old = yield* s.session.prompt({ sessionID, text: "Older queued work", delivery: "queue", resume: false })
       yield* s.resume
       expect(yield* SessionContinuation.paused(s.db, sessionID)).toBe(true)
+      const runner = yield* SessionRunner.Service
+      expect(yield* runner.drain({ sessionID, force: true })).toEqual({ _tag: "Complete", reason: "compaction" })
       expect(s.requests).toHaveLength(reason === "overflow" ? 2 : 1)
       expect(idles).toEqual([])
       const notice = yield* s.session.synthetic({ sessionID, text: "Background completed" })

@@ -21,7 +21,7 @@ export type RunError =
 export type Continuation = { readonly step: number }
 
 export type DrainResult = Data.TaggedEnum<{
-  Complete: {}
+  Complete: { readonly reason?: "compaction" }
   Moved: { readonly continuation?: Continuation; readonly stepped?: true }
   Reloaded: { readonly force: boolean; readonly continuation?: Continuation; readonly stepped?: true }
 }>

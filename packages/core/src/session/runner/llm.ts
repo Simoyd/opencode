@@ -71,9 +71,9 @@ const layer = Layer.effect(
       const promotable = input.promotable ?? "input"
       if (!force && !continuing && !stepped) {
         const pending = yield* SessionInbox.nextPromotable(db, sessionID, "input")
-        if (!pending) return DrainResult.Complete()
+        if (!pending) return DrainResult.Complete({})
         const control = pending.type === "compaction" || pending.type === "move"
-        if (promotable === "steer" && pending.delivery === "queue" && !control) return DrainResult.Complete()
+        if (promotable === "steer" && pending.delivery === "queue" && !control) return DrainResult.Complete({})
       }
       yield* plugins.awaitActivation
       yield* settleStaleCompactions(sessionID)
@@ -85,7 +85,7 @@ const layer = Layer.effect(
             while (true) {
               if (yield* SessionContinuation.paused(db, sessionID)) {
                 const control = yield* SessionInbox.nextPromotable(db, sessionID, "input")
-                if (control?.type !== "compaction" && control?.type !== "move") return DrainResult.Complete()
+                if (control?.type !== "compaction" && control?.type !== "move") return DrainResult.Complete({ reason: "compaction" })
               }
               if (lifecycle.isClosed()) {
                 yield* restore(modelTransport.close(sessionID))
@@ -178,14 +178,14 @@ const layer = Layer.effect(
               }
               if (!force && !continuing && (!pending || (pending.delivery === "queue" && promotable === "steer"))) {
                 // Control-only drains such as a manual compaction never ran the model, so they skip the hook.
-                if (pending || !stepped) return DrainResult.Complete()
+                if (pending || !stepped) return DrainResult.Complete({})
                 // The Session would go idle; a plugin may admit input to keep this execution working.
                 yield* restore(
                   SessionBackground.outstanding(jobs, store, sessionID).pipe(
                     Effect.flatMap((background) => hooks.trigger("session", "experimental.idle", { sessionID, background })),
                   ),
                 )
-                if (!(yield* SessionInbox.has(db, sessionID, "input"))) return DrainResult.Complete()
+                if (!(yield* SessionInbox.has(db, sessionID, "input"))) return DrainResult.Complete({})
                 continue
               }
               const ready = yield* restore(

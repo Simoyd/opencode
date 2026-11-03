@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, lt, lte, or, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gt, gte, inArray, lt, lte, or, sql } from "drizzle-orm"
 import { Message } from "@opencode/ai/effect"
 import { DateTime, Effect, Option, Schema } from "effect"
 import type { Model } from "@opencode/schema/model"
@@ -456,11 +456,12 @@ export const transcript = Effect.fn("SessionHistory.transcript")(function* (
 })
 
 /** Reconstruct the same checkpoint text the next model would receive, including an unsummarized retained tail. */
-const checkpointOutput = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID, through?: number) {
+const checkpointOutput = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID, through?: number, after?: number) {
   const row = yield* db.select().from(SessionMessageTable).where(and(
     eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "compaction"),
     sql`json_extract(${SessionMessageTable.data}, '$.status') = 'completed'`,
     through === undefined ? undefined : lte(SessionMessageTable.seq, through),
+    after === undefined ? undefined : gt(SessionMessageTable.seq, after),
   )).orderBy(desc(SessionMessageTable.seq)).limit(1).get().pipe(Effect.orDie)
   if (!row) return undefined
   const entries = yield* withRecentText(db, sessionID, [{ seq: row.seq, message: yield* decodeMessageRow(row) }])
@@ -470,9 +471,9 @@ const checkpointOutput = Effect.fnUntraced(function* (db: DatabaseService, sessi
   return recent ? `${checkpoint.summary}\n\n<recent-context>\n${recent}\n</recent-context>` : checkpoint.summary
 })
 
-/** The latest settled execution (or an un-settled durable pause), not the last assistant response. */
-export const compacted = Effect.fn("SessionHistory.compacted")(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
-  if (yield* SessionContinuation.paused(db, sessionID)) return yield* checkpointOutput(db, sessionID).pipe(Effect.orDie)
+/** The latest settled execution (or an un-settled durable pause), with an optional admission boundary. */
+export const compacted = Effect.fn("SessionHistory.compacted")(function* (db: DatabaseService, sessionID: SessionSchema.ID, after?: number) {
+  if (yield* SessionContinuation.paused(db, sessionID)) return yield* checkpointOutput(db, sessionID, undefined, after).pipe(Effect.orDie)
   // A fresh prompt can rearm between settlement and a job observer reading its result.
   const idle = yield* db.select().from(SessionMessageTable).where(and(
     eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "idle"),
@@ -480,7 +481,7 @@ export const compacted = Effect.fn("SessionHistory.compacted")(function* (db: Da
   if (!idle) return undefined
   const message = yield* decodeMessageRow(idle).pipe(Effect.orDie)
   if (message.type !== "idle" || message.reason !== "compaction") return undefined
-  return yield* checkpointOutput(db, sessionID, idle.seq).pipe(Effect.orDie)
+  return yield* checkpointOutput(db, sessionID, idle.seq, after).pipe(Effect.orDie)
 })
 
 /** A receipt is derived from ordinary rows, never from a retained duplicate child transcript. */
@@ -533,7 +534,16 @@ export const subagent = Effect.fn("SessionHistory.subagent")(function* (
       || admittedOrigin.value.subagent.resumed !== origin.resumed
       || admittedOrigin.value.subagent.description !== origin.description
       || admittedOrigin.value.subagent.background && !origin.background) return undefined
-    if (!prompt) return { origin, through, current: false, routing: false, status: "pending", messageCount: 0, partCount: 0, toolCount: 0, tools: [] } satisfies SessionSubagent.Receipt
+    if (!prompt) {
+      // A steered compaction can overtake this verified follow-up without consuming it.
+      // Only a checkpoint started after its admission belongs to this invocation.
+      const admission = yield* db.select({ seq: SessionInboxTable.enqueued_seq }).from(SessionInboxTable)
+        .where(and(eq(SessionInboxTable.session_id, origin.childSessionID), eq(SessionInboxTable.id, origin.promptID)))
+        .get().pipe(Effect.orDie)
+      const output = admission ? yield* compacted(db, origin.childSessionID, admission.seq) : undefined
+      return { origin, through, current: false, routing: false, status: output === undefined ? "pending" : "compacted",
+        output, messageCount: 0, partCount: 0, toolCount: 0, tools: [] } satisfies SessionSubagent.Receipt
+    }
     const rows = yield* db.select().from(SessionMessageTable).where(and(
       eq(SessionMessageTable.session_id, origin.childSessionID), gte(SessionMessageTable.seq, prompts[0].seq),
     )).orderBy(asc(SessionMessageTable.seq)).all().pipe(Effect.orDie)
@@ -547,8 +557,8 @@ export const subagent = Effect.fn("SessionHistory.subagent")(function* (
     const last = assistants.findLast((message) => message.time.completed !== undefined && message.error === undefined)
     const output = last?.content.filter((part) => part.type === "text").map((part) => part.text).join("\n\n")
     const idle = end?.type === "idle" ? end : undefined
-    const compacted = idle?.reason === "compaction" || (!end && (yield* SessionContinuation.paused(db, origin.childSessionID)))
-    const status = compacted ? "compacted" : idle ? idle.outcome === "succeeded" ? "completed" : idle.outcome === "interrupted" ? "interrupted" : "error"
+    const checkpointed = idle?.reason === "compaction" || (!end && (yield* SessionContinuation.paused(db, origin.childSessionID)))
+    const status = checkpointed ? "compacted" : idle ? idle.outcome === "succeeded" ? "completed" : idle.outcome === "interrupted" ? "interrupted" : "error"
       : end?.type === "user" ? "superseded" : "running"
     const background = yield* db.select({ id: JobTable.id }).from(JobTable).where(and(
       eq(JobTable.child_session_id, origin.childSessionID), eq(JobTable.status, "running"),

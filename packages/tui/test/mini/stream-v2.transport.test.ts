@@ -4654,6 +4654,47 @@ describe("V2 mini transport", () => {
     await transport.close()
   })
 
+  test.each(["background", "command"] as const)("cold attach resolves an unselected compacted %s child without blocking the parent", async (mode) => {
+    const events = feed()
+    events.push(connected())
+    const childMessages = defer<MessageListOutput>()
+    const hydrated = defer()
+    const client = sdk({ streams: [events],
+      sessions: [{ id: "ses_child", parentID: "ses_1", title: "Child", time: { updated: 1 } }],
+      messages: { ses_1: mode === "command" ? [] : [{
+        id: "msg_parent", type: "assistant", agent: "build", model: { providerID: "test", id: "model" },
+        time: { created: 1, completed: 2 }, content: [{
+          type: "tool", id: "call_sub", name: "subagent", time: { created: 1, completed: 2 },
+          state: { status: "completed", input: { agent: "explore", prompt: "go" }, content: [{ type: "text", text: "Launched in background" }],
+            metadata: { sessionID: "ses_child", status: "running" } },
+        }],
+      }] },
+    })
+    const parentMessages = await client.message.list({ sessionID: "ses_1" })
+    spyOn(client.message, "list").mockImplementation((request) =>
+      request.sessionID === "ses_child" ? childMessages.promise : ok(parentMessages))
+    const ui = footer()
+    const transport = await createSessionTransport({ sdk: client, sessionID: "ses_1", thinking: false,
+      footer: { ...ui.api, event(event) {
+        ui.api.event(event)
+        if (event.type === "stream.subagent" && event.state.tabs.some((tab) => tab.status === "compacted")) hydrated.resolve()
+      } },
+    })
+    try {
+      // The parent attached while the unselected child's response is still withheld.
+      expect(client.message.list).toHaveBeenCalledWith(
+        { sessionID: "ses_child", limit: 80, order: "desc" }, { signal: expect.any(AbortSignal) })
+      childMessages.resolve({ data: [{ id: "msg_child_idle", type: "idle", outcome: "succeeded",
+        reason: "compaction", time: { created: 3 } }], cursor: {} })
+      await hydrated.promise
+      expect(ui.events.flatMap((event) => event.type === "stream.subagent" ? event.state.tabs : []).at(-1))
+        .toMatchObject({ sessionID: "ses_child", status: "compacted" })
+    } finally {
+      childMessages.resolve({ data: [], cursor: {} })
+      await transport.close()
+    }
+  })
+
   test("reconnect hydrates compacted child status from durable idle without a live terminal event", async () => {
     const first = feed()
     const second = feed()

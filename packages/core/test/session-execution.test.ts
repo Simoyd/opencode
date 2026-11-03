@@ -1,6 +1,9 @@
 import type { FileSystem } from "@opencode/core/filesystem"
 import { describe, expect, test } from "bun:test"
 import { AIError, TransportError } from "@opencode/ai/effect"
+import { Agent } from "@opencode/core/agent"
+import { Model } from "@opencode/core/model"
+import { Provider } from "@opencode/core/provider"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -34,6 +37,78 @@ const it = testEffect(
 )
 
 describe("SessionExecution lifecycle", () => {
+  it.effect("keeps the checkpoint receipt when fresh input rearms after the drain stopped", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const inbox = yield* SessionInbox.Service
+      const parent = Session.ID.create()
+      const child = Session.ID.create()
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent })
+      const origin = { parentSessionID: parent, parentMessageID: SessionMessage.ID.create(), toolCallID: "checkpoint-race",
+        childSessionID: child, promptID: SessionMessage.ID.create(), agent: "reviewer", description: "Review", resumed: false, background: true }
+      const owner = { sessionID: parent, assistantMessageID: origin.parentMessageID }
+      yield* bus.publish(SessionEvent.Step.Started, { ...owner, agent: Agent.ID.make("build"),
+        model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("model") }), started: 0 })
+      yield* bus.publish(SessionEvent.Tool.Input.Started, { ...owner, id: origin.toolCallID, name: "subagent" })
+      yield* bus.publish(SessionEvent.Tool.Called, { ...owner, id: origin.toolCallID, input: {}, executed: false })
+      yield* bus.publish(SessionEvent.Tool.Progress, { ...owner, id: origin.toolCallID, metadata: { experimental: { subagent: origin } } })
+      const sessions = yield* Session.Service
+      yield* sessions.bindSubagent(origin)
+      yield* inbox.admit({ sessionID: child, id: origin.promptID, explicit: true,
+        item: { type: "user", delivery: "steer", payload: { text: "Original", metadata: { experimental: { subagent: origin } } } } })
+      yield* SessionInbox.promote(database.db, bus, child, "input")
+      const stopped = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const settling = yield* Deferred.make<void>()
+      const settle = yield* Deferred.make<void>()
+      let drains = 0
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, () => Effect.gen(function* () {
+        drains++
+        if (drains !== 1) {
+          yield* SessionInbox.promote(database.db, bus, child, "input")
+          return SessionRunner.DrainResult.Complete({})
+        }
+        yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: child, reason: "manual" })
+        yield* bus.publish(SessionEvent.Compaction.Ended, { sessionID: child, reason: "manual", text: "ACTUAL CHECKPOINT", pause: true })
+        // The pause gate decided the drain outcome; hold its unwind before settlement.
+        expect(yield* SessionContinuation.paused(database.db, child)).toBe(true)
+        yield* Deferred.succeed(stopped, undefined)
+        yield* Deferred.await(release)
+        return SessionRunner.DrainResult.Complete({ reason: "compaction" })
+      })).pipe(Effect.provideService(Bus.Service, {
+        ...bus,
+        publish: (definition, data, options) => {
+          const publish = bus.publish(definition, data, options)
+          if (definition.type !== SessionEvent.Execution.Succeeded.type || drains !== 1) return publish
+          return Deferred.succeed(settling, undefined).pipe(Effect.andThen(Deferred.await(settle)), Effect.andThen(publish))
+        },
+      }))
+      const execution = Context.get(context, SessionExecution.Service)
+      const original = yield* execution.resume(child).pipe(Effect.forkChild)
+      yield* Deferred.await(stopped)
+      const fresh = SessionMessage.ID.create()
+      yield* inbox.admit({ sessionID: child, id: fresh, explicit: true,
+        item: { type: "user", delivery: "steer", payload: { text: "Fresh input after stop" } } })
+      expect(yield* SessionContinuation.paused(database.db, child)).toBe(false)
+      yield* Deferred.succeed(release, undefined)
+      yield* Deferred.await(settling)
+      yield* execution.wake(child)
+      yield* Deferred.succeed(settle, undefined)
+      yield* Fiber.join(original)
+      expect(yield* store.subagent(parent, origin.parentMessageID, origin.toolCallID)).toMatchObject({ status: "compacted", output: "ACTUAL CHECKPOINT" })
+      yield* execution.awaitIdle(child)
+      expect(drains).toBe(2)
+      expect(yield* SessionInbox.list(database.db, child)).toEqual([])
+      expect((yield* store.messages({ sessionID: child })).filter((message) => message.id === fresh)).toHaveLength(1)
+      expect(yield* store.subagent(parent, origin.parentMessageID, origin.toolCallID)).toMatchObject({ status: "compacted", output: "ACTUAL CHECKPOINT" })
+    }),
+  )
+
   it.effect("restart after checkpoint before settlement preserves pause and admits command-child completion exactly once", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -990,6 +1065,7 @@ describe("SessionRestart background recovery", () => {
         ({ sessionID }) =>
           Effect.sync(() => void drained.push(sessionID)).pipe(
             Effect.andThen(Deferred.succeed(parentWoken, undefined)),
+            Effect.asVoid,
           ),
         undefined,
         restarted,
@@ -1158,6 +1234,7 @@ describe("SessionRestart background recovery", () => {
         ({ sessionID }) =>
           Effect.sync(() => void drained.push(sessionID)).pipe(
             Effect.andThen(Deferred.succeed(parentWoken, undefined)),
+            Effect.asVoid,
           ),
         { maxAttempts: 2 },
         restarted,
@@ -1426,7 +1503,7 @@ function attempts(database: Database.Service["Service"], sessionID: Session.ID) 
 /** Builds the local execution layer plus the restart actions against the test harness services. */
 function buildExecution(
   scope: Scope.Closeable,
-  drain: (input: Parameters<SessionRunner.Interface["drain"]>[0]) => Effect.Effect<void, SessionRunner.RunError>,
+  drain: (input: Parameters<SessionRunner.Interface["drain"]>[0]) => Effect.Effect<void | SessionRunner.DrainResult, SessionRunner.RunError>,
   options?: SessionRestart.Options,
   overrideJobs?: Job.Interface,
 ) {
@@ -1452,7 +1529,7 @@ function buildExecution(
     const runner = Layer.succeed(
       SessionRunner.Service,
       SessionRunner.Service.of({
-        drain: (input) => drain(input).pipe(Effect.as(SessionRunner.DrainResult.Complete())),
+        drain: (input) => drain(input).pipe(Effect.map((result) => result ?? SessionRunner.DrainResult.Complete({}))),
       }),
     )
     const locations = Layer.effect(

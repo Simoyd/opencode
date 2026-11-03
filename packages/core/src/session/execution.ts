@@ -93,8 +93,8 @@ export const layer = Layer.effect(
       continuation?: SessionRunner.Continuation,
       promotable: SessionInbox.Promotable = "input",
       stepped = false,
-    ): Effect.fn.Return<void, SessionRunner.RunError> {
-      if (!(yield* eligible(sessionID))) return
+    ): Effect.fn.Return<"compaction" | undefined, SessionRunner.RunError> {
+      if (!(yield* eligible(sessionID))) return "compaction"
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
       const result = yield* SessionRunner.Service.use((runner) =>
@@ -108,12 +108,12 @@ export const layer = Layer.effect(
         ),
       )
       return yield* SessionRunner.DrainResult.$match(result, {
-        Complete: () => Effect.void,
+        Complete: (result) => Effect.succeed(result.reason),
         Moved: (result) => drain(sessionID, false, result.continuation, promotable, result.stepped),
         Reloaded: (result) => drain(sessionID, result.force, result.continuation, promotable, result.stepped),
       })
     })
-    const coordinator = yield* SessionRunCoordinator.make<SessionSchema.ID, SessionRunner.RunError, InterruptReason>({
+    const coordinator = yield* SessionRunCoordinator.make<SessionSchema.ID, SessionRunner.RunError, InterruptReason, "compaction" | undefined>({
       started: (sessionID) =>
         reportLifecycle(
           sessionID,
@@ -125,11 +125,12 @@ export const layer = Layer.effect(
         reportLifecycle(
           sessionID,
           Effect.gen(function* () {
-            const outcome = terminal(exit, reason)
+            const outcome = terminal(Exit.map(exit, () => undefined), reason)
             if (outcome.type === "succeeded") {
-              const paused = yield* SessionContinuation.paused(db, sessionID)
+              // Preserve the final drain's stop cause even if a fresh admission rearms
+              // continuation while that execution unwinds or publishes its terminal.
               yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID,
-                ...(paused ? { reason: "compaction" as const } : {}) }, releaseOnCommit(sessionID))
+                ...(Exit.isSuccess(exit) && exit.value ? { reason: exit.value } : {}) }, releaseOnCommit(sessionID))
               return
             }
             if (outcome.type === "interrupted") {
