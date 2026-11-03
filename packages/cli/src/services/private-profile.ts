@@ -126,8 +126,11 @@ export const acquire = Effect.fnUntraced(function* () {
 
 function validateURL(value: string) {
   const url = new URL(value)
+  // WHATWG URL removes the explicit default :80 port. Preserve that valid
+  // configured port without accepting an omitted or zero published port.
+  const port = /^http:\/\/[^/?#]+:(\d+)(?:\/|$)/i.exec(value)?.[1]
   if (
     url.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
-    !url.port || url.username || url.password || url.pathname !== "/" || url.search || url.hash
+    !port || Number(port) === 0 || url.username || url.password || url.pathname !== "/" || url.search || url.hash
   ) throw new Error("Private native API requires an authenticated loopback origin")
 }
