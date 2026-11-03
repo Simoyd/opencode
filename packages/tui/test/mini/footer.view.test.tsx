@@ -1191,10 +1191,10 @@ test("direct command panel keeps completed subagents available", async () => {
   }
 })
 
-test("direct subagent panel toggles between active and inactive subagents", async () => {
+test.each(["completed", "compacted"] as const)("direct subagent panel keeps %s children inactive and selectable", async (status) => {
   const [tabs] = createSignal([
     subagent({ sessionID: "s-1", label: "Explore", description: "Inspect auth flow" }),
-    subagent({ sessionID: "s-2", label: "General", description: "Write migration plan", status: "completed" }),
+    subagent({ sessionID: "s-2", label: "General", description: "Write migration plan", status }),
   ])
   const [current] = createSignal<string | undefined>("s-1")
   let rows = 0
@@ -1241,7 +1241,7 @@ test("direct subagent panel toggles between active and inactive subagents", asyn
 
     expect(inactive).not.toContain("Inspect auth flow")
     expect(inactive).toContain("Write migration plan")
-    expect(inactive).toContain("done")
+    expect(inactive).toContain(status === "compacted" ? "compacted / unfinished" : "done")
     expect(inactive).toContain("tab show active")
   } finally {
     app.renderer.destroy()

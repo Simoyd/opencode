@@ -17,6 +17,7 @@ import { Bus } from "@opencode/core/bus"
 import { EventTable } from "@opencode/core/event/sql"
 import { Instructions } from "@opencode/core/instructions/index"
 import { SessionCompaction } from "@opencode/core/session/compaction"
+import { SessionContinuation } from "@opencode/core/session/continuation"
 import type { SessionContext } from "@opencode/core/session/context"
 import { MessageDecodeError } from "@opencode/core/session/error"
 import { SessionEvent } from "@opencode/core/session/event"
@@ -1023,6 +1024,103 @@ const enablePrecompute = Effect.gen(function* () {
   return compaction
 })
 
+for (const autoContinue of [true, false]) {
+  for (const keep of [0, false] as const) {
+    it.effect(`checkpoint controls are independent (autoContinue=${autoContinue}, keep=${keep})`, () =>
+      Effect.gen(function* () {
+        requests = []
+        const compaction = yield* SessionCompaction.Service
+        const store = yield* SessionStore.Service
+        const db = (yield* Database.Service).db
+        const session = yield* insertSession(Session.ID.create())
+        const messages = [textUser("Older request"), measured("Older answer", 20), textUser("Latest exact request")]
+        yield* storeMessages(session.id, messages)
+        yield* compaction.transform((editor) => editor.configure({ autoContinue, keep }))
+        expect(yield* compactManually(session, messages)).toEqual({
+          status: "completed", ...(autoContinue ? {} : { autoContinue: false }),
+        })
+        expect(yield* SessionContinuation.paused(db, session.id)).toBe(!autoContinue)
+        const context = yield* store.context(session.id)
+        expect(context).toHaveLength(1)
+        expect(JSON.stringify(context)).not.toContain("Older request")
+        expect(JSON.stringify(context).includes("Latest exact request")).toBe(keep !== false)
+        expect(yield* store.messages({ sessionID: session.id })).toHaveLength(4)
+        expect(requests).toHaveLength(1)
+        expect(JSON.stringify(requests[0].system)).toContain("Session instructions")
+      }),
+    )
+  }
+}
+
+it.effect("summary-only discards hook tail metadata without deleting archived messages", () =>
+  Effect.gen(function* () {
+    requests = []
+    const compaction = yield* SessionCompaction.Service
+    const hooks = yield* PluginHooks.Service
+    const store = yield* SessionStore.Service
+    const session = yield* insertSession(Session.ID.create())
+    const messages = [textUser("Old raw text"), textUser("Latest raw text")]
+    yield* storeMessages(session.id, messages)
+    yield* compaction.transform((editor) => editor.configure({ keep: false }))
+    yield* hooks.register("session", "compaction", (event) => Effect.sync(() => {
+      event.result = { summary: "Readable checkpoint", metadata: { keepID: messages[0].id, recent: "Injected raw tail", custom: true } }
+    }))
+    expect(yield* compactManually(session, messages)).toEqual({ status: "completed" })
+    expect(yield* store.context(session.id)).toMatchObject([{ summary: "Readable checkpoint", metadata: { custom: true } }])
+    expect(JSON.stringify(yield* store.context(session.id))).not.toMatch(/raw text|raw tail|keepID/)
+    expect(yield* store.messages({ sessionID: session.id })).toHaveLength(3)
+    expect(requests).toHaveLength(0)
+  }),
+)
+
+for (const settings of [{ autoContinue: false }, { keep: false as const }]) {
+  it.effect(`text-only checkpoint rejects native configuration and hook output (${JSON.stringify(settings)})`, () =>
+    Effect.gen(function* () {
+      requests = []
+      const compaction = yield* SessionCompaction.Service
+      const hooks = yield* PluginHooks.Service
+      const session = yield* insertSession(Session.ID.create())
+      const context = loaded(session, [textUser("Request")])
+      yield* compaction.transform((editor) => editor.configure(settings))
+      expect(yield* compaction.compact({ reason: "overflow", context: { ...context, model: { ...resolved, compaction: { type: "native" } } } }))
+        .toMatchObject({ status: "failed", error: { type: "compaction.config", message: expect.stringContaining('"type": "summary"') } })
+      yield* hooks.register("session", "compaction", (event) => Effect.sync(() => {
+        event.result = { summary: "", native: { model: resolved.ref, messages: [] } }
+      }))
+      expect(yield* compaction.compact({ reason: "overflow", context }))
+        .toMatchObject({ status: "failed", error: { type: "compaction.config" } })
+      expect(requests).toHaveLength(0)
+      expect(yield* SessionContinuation.paused((yield* Database.Service).db, session.id)).toBe(false)
+    }),
+  )
+}
+
+for (const inflight of [false, true]) {
+  it.effect(`summary-only ignores previously held speculative work (inflight=${inflight})`, () =>
+    Effect.gen(function* () {
+      requests = []
+      const compaction = yield* enablePrecompute
+      const store = yield* SessionStore.Service
+      const session = yield* insertSession(Session.ID.create())
+      const history = precomputeHistory()
+      yield* storeMessages(session.id, history.due)
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      beforeResponse = Deferred.succeed(started, undefined).pipe(Effect.andThen(inflight ? Deferred.await(release) : Effect.void))
+      yield* compaction.precompute(Effect.succeed(loaded(session, history.near)))
+      yield* Deferred.await(started)
+      beforeResponse = Effect.void
+      yield* compaction.transform((editor) => editor.configure({ keep: false }))
+      yield* compaction.precompute(Effect.succeed(loaded(session, history.due)))
+      expect(requests).toHaveLength(1)
+      expect(yield* compaction.compact({ reason: "auto", context: loaded(session, history.due) })).toEqual({ status: "completed" })
+      expect(requests).toHaveLength(2)
+      expect(JSON.stringify(requests[1].messages)).toContain("Third answer")
+      expect(JSON.stringify(yield* store.context(session.id))).not.toMatch(/Second answer|Third answer|keepID/)
+    }).pipe(Effect.ensuring(Effect.sync(() => { beforeResponse = Effect.void }))),
+  )
+}
+
 const summaryWindow = resolved.limit.context
 const summaryBuffer = summaryWindow / 8
 const summaryCeiling = summaryWindow - summaryBuffer
@@ -1295,6 +1393,24 @@ it.effect("automatic compaction waits for a background summary still being writt
     expect(yield* Fiber.join(compacting)).toEqual({ status: "completed" })
     expect(requests).toHaveLength(1)
   }).pipe(Effect.ensuring(Effect.sync(() => (beforeResponse = Effect.void)))),
+)
+
+it.effect("paused precomputed checkpoint handoff includes all retained post-snapshot text", () =>
+  Effect.gen(function* () {
+    requests = []
+    const compaction = yield* enablePrecompute
+    yield* compaction.transform((editor) => editor.configure({ autoContinue: false }))
+    const session = yield* insertSession(Session.ID.create())
+    const history = precomputeHistory()
+    yield* storeMessages(session.id, history.due)
+    yield* compaction.precompute(Effect.succeed(loaded(session, history.near)))
+    expect(yield* compaction.compact({ reason: "auto", context: loaded(session, history.due) }))
+      .toEqual({ status: "completed", autoContinue: false })
+    const output = yield* SessionHistory.compacted((yield* Database.Service).db, session.id)
+    expect(output).toContain("## Objective\n- manual summary")
+    expect(output).toContain("[Assistant]: Second answer\n\n[User]: Third question\n\n[Assistant]: Third answer")
+    expect(requests).toHaveLength(1)
+  }),
 )
 
 it.effect("a model switch waits for the new model's first response before summarizing in the background", () =>

@@ -1,8 +1,9 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { LanguageModel, LLMClient, LLMEvent } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
+import { ConfigNormalize } from "@opencode/core/config/normalize"
 import { ConfigCompactionPlugin } from "@opencode/core/config/plugin/compaction"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { llmClient } from "@opencode/core/effect/app-node-platform"
@@ -23,6 +24,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { DateTime, Effect, Fiber, Layer, Option, Schema, Stream } from "effect"
 import { testEffect } from "../lib/effect"
 import { host } from "../plugin/host"
+import { drain } from "../lib/clock"
 
 const model = LanguageModel.make({
   id: "test-model",
@@ -177,3 +179,47 @@ const input = (tokens: number) => {
 }
 const bufferedInput = input(85_000)
 const nearInput = input(95_000)
+
+test("native compaction settings preserve independent booleans, omission and zero", () => {
+  for (const auto_continue of [true, false]) {
+    for (const keep of [false, { tokens: 0 }]) {
+      const compaction = { auto_continue, keep }
+      expect(Schema.decodeUnknownSync(ConfigCompaction.Info)(compaction)).toMatchObject(compaction)
+      expect(ConfigNormalize.normalize({ compaction })).toMatchObject({ type: "normalized", encoded: { compaction }, diagnostics: [] })
+    }
+  }
+  expect(ConfigNormalize.normalize({ compaction: {} })).toMatchObject({ type: "normalized", encoded: { compaction: {} } })
+  for (const compaction of [{ auto_continue: "false" }, { keep: true }, { keep: { tokens: -1 } }]) {
+    expect(Schema.decodeUnknownOption(ConfigCompaction.Info)(compaction)._tag).toBe("None")
+    expect(ConfigNormalize.normalize({ compaction }).diagnostics).not.toHaveLength(0)
+  }
+})
+
+it.effect("reload switches summary-only pause back to omitted continuation and retention defaults", () =>
+  Effect.gen(function* () {
+    const config = yield* Config.Test
+    const bus = yield* Bus.Service
+    const compaction = yield* SessionCompaction.Service
+    yield* config.setEntries([new Document({ type: "document", info: new Info({
+      compaction: new ConfigCompaction.Info({ auto_continue: false, keep: false }),
+    }) })])
+    yield* ConfigCompactionPlugin.Plugin.effect(host({ event: { subscribe: () => bus.subscribe(Event.Updated) } }))
+    const messages = ["Old", "Latest"].map((text) => SessionMessage.User.make({
+      id: SessionMessage.ID.create(), type: "user", text, time: { created: DateTime.makeUnsafe(0) },
+    }))
+    const run = Effect.gen(function* () {
+      const ended = yield* bus.subscribe(SessionEvent.Compaction.Ended).pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
+      const result = yield* compaction.compact({ reason: "manual", inputID: SessionMessage.ID.create(), context: { ...nearInput.context, messages } })
+      return { result, event: Option.getOrThrow(yield* Fiber.join(ended)) }
+    })
+    const paused = yield* run
+    expect(paused.result).toEqual({ status: "completed", autoContinue: false })
+    expect(paused.event.metadata?.keepID).toBeUndefined()
+    yield* config.setEntries([new Document({ type: "document", info: new Info({ compaction: new ConfigCompaction.Info({}) }) })])
+    yield* bus.publish(Event.Updated, {})
+    yield* drain
+    const defaults = yield* run
+    expect(defaults.result).toEqual({ status: "completed" })
+    expect(defaults.event.metadata?.keepID).toBe(messages[1].id)
+  }),
+)

@@ -4,6 +4,7 @@ import { LanguageModel } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
 import { Watcher } from "@opencode/core/filesystem/watcher"
@@ -22,13 +23,13 @@ import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
-import { executeTool, toolIdentity } from "./lib/tool"
+import { executeSessionTool, toolIdentity } from "./lib/tool"
 
 const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("Review complete", "review") })
 const it = testEffect(
   Layer.merge(
     llmLayer,
-    AppNodeBuilder.build(LayerNode.group([Session.node, Job.node, LocationServiceMap.node]), [
+    AppNodeBuilder.build(LayerNode.group([Session.node, Job.node, Bus.node, LocationServiceMap.node]), [
       Global.node.replace(tempGlobalLayer),
       offlineModels,
       Watcher.node.replace(Watcher.configured({ enabled: false })),
@@ -94,7 +95,7 @@ describe("subagent observer lifetime", () => {
           )
           const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
           const gate = yield* llm.gate()
-          const result = yield* executeTool(registry, {
+          const result = yield* executeSessionTool(registry, {
             sessionID: parent.id,
             ...toolIdentity,
             call: {
@@ -109,10 +110,10 @@ describe("subagent observer lifetime", () => {
                 background: true,
               },
             },
-          })
+          }, parent.model!)
           expect(result.status).toBe("completed")
           yield* gate.started
-          expect(yield* sessions.context(parent.id)).toEqual([])
+          expect((yield* sessions.context(parent.id)).filter((message) => message.type === "synthetic")).toEqual([])
           if (evict) {
             yield* locations.invalidate(parent.location)
             // Rebuilding a location must not lose or duplicate its former observer.

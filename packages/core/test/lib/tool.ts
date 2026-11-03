@@ -1,4 +1,7 @@
 import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
+import type { Model } from "@opencode/core/model"
+import { SessionEvent } from "@opencode/core/session/event"
 import { CodeModeCatalog } from "@opencode/core/codemode/catalog"
 import type { Permission } from "@opencode/core/permission"
 import { SessionMessage } from "@opencode/core/session/message"
@@ -6,7 +9,7 @@ import { toSessionError } from "@opencode/core/session/to-session-error"
 import type { SessionError } from "@opencode/schema/session-error"
 import { Tool } from "@opencode/core/tool"
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { Effect, type Scope } from "effect"
+import { Effect, Schema, type Scope } from "effect"
 import { host } from "../plugin/host"
 
 export const toolIdentity = {
@@ -99,3 +102,21 @@ export const executeTool = (
       Effect.succeed({ status: "error" as const, error: toSessionError(error) } satisfies ToolExecution),
     ),
   )
+
+/** Persist the invoking row for tools whose ownership is checked against native history. */
+export const executeSessionTool = (
+  registry: Tool.Interface,
+  input: Parameters<Tool.Snapshot["execute"]>[0],
+  model: Model.Ref,
+) => Effect.gen(function* () {
+  const bus = yield* Bus.Service
+  const messageID = SessionMessage.ID.create()
+  const base = { sessionID: input.sessionID, assistantMessageID: messageID }
+  yield* bus.publish(SessionEvent.Step.Started, { ...base, agent: input.agent, model, started: 0 })
+  yield* bus.publish(SessionEvent.Tool.Input.Started, { ...base, id: input.call.id, name: input.call.name })
+  yield* bus.publish(SessionEvent.Tool.Called, {
+    ...base, id: input.call.id,
+    input: Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(input.call.input), executed: false,
+  })
+  return yield* executeTool(registry, { ...input, messageID })
+})

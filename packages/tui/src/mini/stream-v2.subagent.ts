@@ -342,7 +342,9 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
 
   const rebuild = (child: ChildState, messages: SessionMessageInfo[]) => {
     const terminal = messages.findLast((message) => message.type === "idle" || message.type === "assistant")
-    if (terminal?.type === "idle" && terminal.reason === "compaction") child.status = "compacted"
+    if (child.status !== "running" && terminal?.type === "idle")
+      child.status = terminal.reason === "compaction" ? "compacted"
+        : terminal.outcome === "succeeded" ? "completed" : terminal.outcome === "interrupted" ? "cancelled" : "error"
     child.frames = []
     child.fragments.clear()
     child.finishedTools.clear()
@@ -427,6 +429,7 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
         for (const [id, prompt] of pendingPrompts) {
           if (!child.prompts.has(id)) child.prompts.set(id, prompt)
         }
+        const previousStatus = child.status
         rebuild(child, structuredClone(response.data).toReversed() as SessionMessageInfo[])
         child.permissions = child.permissions.map((request) => permissionTool(request, child.toolSources))
         for (const [id, tool] of pendingTools) {
@@ -435,7 +438,8 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
         for (const event of buffered) reduce(child, event)
         child.hydrated = true
         child.detailStale = false
-        notifyDetail(child)
+        if (child.status !== previousStatus) input.emit()
+        else notifyDetail(child)
       })
       .catch(() => {
         hydrationEvents.delete(child.sessionID)
@@ -1088,7 +1092,14 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
         await Promise.all(
           descendants
             .slice(offset, offset + FAMILY_DISCOVERY_CONCURRENCY)
-            .map((child) => hydrateBlockers(next.sdk, child, blockerHydrationEpoch, signal)),
+            .map((child) => {
+              // The active map proves liveness, not whether an unseen terminal was
+              // completion or a checkpoint. Read durable status even for unselected tabs.
+              // Like discovery, status hydration must not block unrelated parent interaction.
+              if (next.reconnect && !(child.sessionID in next.active) && !child.hydrated)
+                void hydrateChild(next.sdk, child, signal)
+              return hydrateBlockers(next.sdk, child, blockerHydrationEpoch, signal)
+            }),
         )
       if (!active(signal)) return
       const current = selected ? children.get(selected) : undefined

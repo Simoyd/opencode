@@ -40,6 +40,7 @@ import { Session } from "@opencode/core/session"
 import { Snapshot } from "@opencode/core/snapshot"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionCompaction } from "@opencode/core/session/compaction"
+import { SessionContinuation } from "@opencode/core/session/continuation"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
@@ -3391,6 +3392,111 @@ describe("SessionRunnerLLM", () => {
       reason: "manual",
       error: { type: "provider.no-route", message: "Model unavailable: test/missing" },
     })
+  })
+
+  for (const reason of ["manual", "auto", "overflow"] as const) {
+    scenario(`pause checkpoint gates synthetic input and idle hooks until fresh admission (${reason})`, function* (s) {
+      if (reason === "overflow") yield* setupOverflowRecovery(s)
+      else {
+        yield* s.llm.push(TestLLM.textWithUsage("Earlier answer", "earlier", 3_950))
+        yield* s.runPrompt("Earlier question ".repeat(180))
+      }
+      const compaction = yield* SessionCompaction.Service
+      yield* compaction.transform((editor) => editor.configure({ autoContinue: false, keep: false }))
+      const hooks = yield* PluginHooks.Service
+      const idles: number[] = []
+      yield* hooks.register("session", "experimental.idle", () => Effect.sync(() => idles.push(s.requests.length)))
+      s.requests.length = 0
+      if (reason === "auto") s.currentModel = compactModel
+      if (reason === "overflow") yield* s.llm.push([LLMEvent.providerError({ message: "prompt too long", classification: "context-overflow" })])
+      yield* s.llm.push(TestLLM.text("## Objective\n- Paused checkpoint", "checkpoint"))
+      if (reason === "manual") yield* s.session.compact({ sessionID })
+      else yield* s.admit("Recent request ".repeat(180))
+      const old = yield* s.session.prompt({ sessionID, text: "Older queued work", delivery: "queue", resume: false })
+      yield* s.resume
+      expect(yield* SessionContinuation.paused(s.db, sessionID)).toBe(true)
+      expect(s.requests).toHaveLength(reason === "overflow" ? 2 : 1)
+      expect(idles).toEqual([])
+      const notice = yield* s.session.synthetic({ sessionID, text: "Background completed" })
+      yield* s.session.wait(sessionID)
+      yield* s.resume
+      // A retry of the old ID, an automated prompt and visible-only input are not human admission.
+      yield* s.session.prompt({ sessionID, id: old.id, text: "Retried old work", resume: false })
+      yield* s.session.prompt({ sessionID, text: "Scheduled work", origin: "automation", resume: false })
+      yield* s.session.visibleContext({ sessionID, id: SessionMessage.ID.create(), text: "Visible context" })
+      yield* s.resume
+      expect(yield* SessionContinuation.paused(s.db, sessionID)).toBe(true)
+      expect((yield* s.inbox).map((item) => item.id)).toEqual(expect.arrayContaining([old.id, notice.id]))
+      expect(idles).toEqual([])
+      yield* replaySessionProjection(sessionID)
+      expect(yield* SessionContinuation.paused(s.db, sessionID)).toBe(true)
+      // Disable the threshold, not the pause policy, so the resumed calls can reach natural idle.
+      yield* compaction.transform((editor) => editor.configure({ auto: false }))
+      yield* s.llm.always(TestLLM.stop())
+      yield* s.runPrompt("Fresh human input")
+      expect(yield* SessionContinuation.paused(s.db, sessionID)).toBe(false)
+      expect(yield* s.inbox).toEqual([])
+      expect(idles.length).toBeGreaterThan(0)
+      const before = s.requests.length
+      yield* s.session.synthetic({ sessionID, text: "Later background notice" })
+      yield* s.session.wait(sessionID)
+      expect(s.requests.length).toBeGreaterThan(before)
+      yield* s.llm.push(TestLLM.text("## Objective\n- Next checkpoint", "next-checkpoint"))
+      yield* s.session.compact({ sessionID })
+      yield* s.resume
+      expect(yield* SessionContinuation.paused(s.db, sessionID)).toBe(true)
+    })
+  }
+
+  for (const delivery of ["steer", "queue"] as const) {
+    for (const reason of ["manual", "auto", "overflow"] as const) {
+    scenario(`fresh ${delivery} input during ${reason} compaction is promoted before the next model call`, function* (s) {
+      if (reason === "auto") {
+        yield* s.llm.push(TestLLM.textWithUsage("Earlier answer", "earlier", 3_950))
+        yield* s.runPrompt("Earlier question ".repeat(180))
+        s.currentModel = compactModel
+      } else yield* setupOverflowRecovery(s)
+      const compaction = yield* SessionCompaction.Service
+      yield* compaction.transform((editor) => editor.configure({ autoContinue: false, keep: false }))
+      if (reason === "overflow") yield* s.llm.push([LLMEvent.providerError({ message: "prompt too long", classification: "context-overflow" })])
+      yield* s.llm.push(TestLLM.text("## Objective\n- Checkpoint", "checkpoint"), TestLLM.stop())
+      if (reason === "manual") yield* s.session.compact({ sessionID })
+      else yield* s.admit("Recent exact request ".repeat(180))
+      const first = yield* s.llm.gate()
+      const run = yield* s.resume.pipe(Effect.forkChild)
+      yield* first.started
+      const gate = reason === "overflow" ? yield* s.llm.gate() : first
+      if (reason === "overflow") {
+        yield* first.release
+        yield* gate.started
+      }
+      yield* s.session.prompt({ sessionID, text: "Fresh during summary", delivery, resume: false })
+      yield* gate.release
+      yield* Fiber.join(run)
+      expect(yield* SessionContinuation.paused(s.db, sessionID)).toBe(false)
+      expect(userTexts(s.requests.at(-1)!)).toContain("Fresh during summary")
+      expect(yield* s.inbox).toEqual([])
+    })
+    }
+  }
+
+  scenario("failed and cancelled compactions do not install a new pause", function* (s) {
+    yield* setupOverflowRecovery(s)
+    const compaction = yield* SessionCompaction.Service
+    yield* compaction.transform((editor) => editor.configure({ autoContinue: false }))
+    yield* s.llm.push([LLMEvent.providerError({ message: "Invalid summary request" })])
+    yield* s.session.compact({ sessionID })
+    yield* s.resume
+    expect(yield* SessionContinuation.paused(s.db, sessionID)).toBe(false)
+    yield* s.llm.push(TestLLM.text("## Objective\n- Cancelled", "cancelled"))
+    yield* s.session.compact({ sessionID })
+    const gate = yield* s.llm.gate()
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* gate.started
+    yield* s.session.interrupt(sessionID)
+    yield* Fiber.await(run)
+    expect(yield* SessionContinuation.paused(s.db, sessionID)).toBe(false)
+    expect(yield* s.context).toContainEqual(expect.objectContaining({ type: "compaction", status: "failed" }))
   })
 
   scenario("automatically compacts into a completed summary and retained recent turn", function* (s) {

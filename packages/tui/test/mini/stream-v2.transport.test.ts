@@ -3913,7 +3913,7 @@ describe("V2 mini transport", () => {
     await transport.close()
   })
 
-  test("discovers a live child session and tracks its tab and selected detail", async () => {
+  test.each(["completed", "compacted"] as const)("discovers a live child and settles its tab as %s", async (status) => {
     const events = feed()
     events.push(connected())
     const client = sdk({
@@ -4027,9 +4027,9 @@ describe("V2 mini transport", () => {
       created: 0,
       type: "session.execution.succeeded",
       durable: durable("ses_child"),
-      data: { sessionID: "ses_child" },
+      data: { sessionID: "ses_child", ...(status === "compacted" ? { reason: "compaction" as const } : {}) },
     })
-    while (!states().some((state) => state.tabs.some((tab) => tab.status === "completed"))) await Bun.sleep(0)
+    while (!states().some((state) => state.tabs.some((tab) => tab.status === status))) await Bun.sleep(0)
     await transport.close()
   })
 
@@ -4654,7 +4654,38 @@ describe("V2 mini transport", () => {
     await transport.close()
   })
 
-  test("hydrates completed subagent children from projected tool output", async () => {
+  test("reconnect hydrates compacted child status from durable idle without a live terminal event", async () => {
+    const first = feed()
+    const second = feed()
+    first.push(connected("first"))
+    second.push(connected("second"))
+    const messages: Record<string, SessionMessages> = { ses_child: [] }
+    let running = true
+    const client = sdk({ streams: [first, second], messages,
+      sessions: [{ id: "ses_child", parentID: "ses_1", title: "Child", time: { updated: 1 } }],
+      active: (): Record<string, { type: "running" }> => running ? { ses_child: { type: "running" } } : {},
+    })
+    const hydrated = defer()
+    const ui = footer()
+    const transport = await createSessionTransport({ sdk: client, sessionID: "ses_1", thinking: false,
+      footer: { ...ui.api, event(event) {
+        ui.api.event(event)
+        if (event.type === "stream.subagent" && event.state.tabs.some((tab) => tab.status === "compacted")) hydrated.resolve()
+      } },
+    })
+    try {
+      running = false
+      messages.ses_child.push({ id: "msg_child_idle", type: "idle", outcome: "succeeded", reason: "compaction", time: { created: 3 } })
+      first.close()
+      await hydrated.promise
+      expect(ui.events.flatMap((event) => event.type === "stream.subagent" ? event.state.tabs : []).at(-1))
+        .toMatchObject({ sessionID: "ses_child", status: "compacted" })
+    } finally {
+      await transport.close()
+    }
+  })
+
+  test.each(["completed", "compacted"] as const)("hydrates %s subagent children from projected tool output", async (status) => {
     const events = feed()
     events.push(connected())
     const client = sdk({
@@ -4676,7 +4707,7 @@ describe("V2 mini transport", () => {
                   status: "completed" as const,
                   input: { agent: "explore", description: "Find things", prompt: "go" },
                   content: [{ type: "text" as const, text: "done" }],
-                  metadata: { sessionID: "ses_child", status: "completed", output: "done" },
+                  metadata: { sessionID: "ses_child", status, output: status === "compacted" ? "Checkpoint; task unfinished" : "done" },
                 },
                 time: { created: 1, ran: 1, completed: 2 },
               },
@@ -4698,7 +4729,7 @@ describe("V2 mini transport", () => {
         sessionID: "ses_child",
         label: "Explore",
         description: "Find things",
-        status: "completed",
+        status,
       },
     ])
     await transport.close()

@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Database } from "@opencode/core/database/database"
 import jobMigration from "@opencode/core/database/migration/20261030054400_job"
+import continuationMigration from "@opencode/core/database/migration/20261103201547_compaction-continuation"
 import { Job } from "@opencode/core/job"
 import { JobTable } from "@opencode/core/job/sql"
 import { KVTable } from "@opencode/core/kv/sql"
@@ -17,6 +18,30 @@ import { testEffect } from "./lib/effect"
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([Job.node, Database.node, Global.node])))
 
 describe("Job", () => {
+  it.effect("persists compacted task status separately from successful job execution", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const child = SessionSchema.ID.create()
+      yield* jobs.start({ id: child, type: "subagent", recovery: {
+        kind: "subagent", parentSessionID: SessionSchema.ID.create(), childSessionID: child,
+        agent: "reviewer", description: "Checkpointed command",
+      }, run: Effect.succeed({ output: "Actual checkpoint", taskStatus: "compacted" as const }) })
+      yield* jobs.background(child)
+      expect((yield* jobs.wait({ id: child })).info).toMatchObject({
+        status: "completed", taskStatus: "compacted", output: "Actual checkpoint",
+      })
+      const restarted = yield* Job.make.pipe(Scope.provide(scope))
+      const pending = yield* restarted.pendingBackground
+      expect(pending).toHaveLength(1)
+      expect(pending[0]).toMatchObject({ status: "completed", taskStatus: "compacted", output: "Actual checkpoint" })
+      yield* restarted.completeBackground(pending[0].notificationID)
+      yield* restarted.completeBackground(pending[0].notificationID)
+      expect(yield* restarted.pendingBackground).toEqual([])
+    }),
+  )
+
   it.live("tracks process-local work through explicit observation", () =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service
@@ -500,6 +525,7 @@ describe("Job", () => {
       const sessionID = SessionSchema.ID.make("ses_migrated")
 
       yield* db.run("DROP TABLE `job`")
+      yield* db.run("ALTER TABLE `session_v2` DROP COLUMN `continuation`")
       yield* db
         .insert(KVTable)
         .values({
@@ -520,6 +546,7 @@ describe("Job", () => {
         .run()
 
       yield* db.transaction((tx) => jobMigration.up(tx))
+      yield* db.transaction((tx) => continuationMigration.up(tx))
 
       expect(yield* db.select().from(KVTable).where(like(KVTable.key, "job.background/%")).all()).toEqual([])
       expect(yield* jobs.pendingBackground).toMatchObject([

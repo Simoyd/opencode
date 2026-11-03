@@ -448,16 +448,17 @@ const layer = Layer.effect(
         for (const tool of message.content) {
           if (tool.type !== "tool" || (tool.state.status !== "streaming" && tool.state.status !== "running")) continue
           const metadata = tool.state.status === "running" ? tool.state.metadata : undefined
+          const receipt = tool.name === "subagent" ? yield* store.subagent(sessionID, message.id, tool.id) : undefined
           const childID =
-            tool.name === "subagent" && typeof metadata?.sessionID === "string" ? metadata.sessionID : undefined
+            receipt?.origin.childSessionID ??
+            (tool.name === "subagent" && typeof metadata?.sessionID === "string" ? metadata.sessionID : undefined)
           if (childID) {
-            const receipt = yield* store.subagent(sessionID, message.id, tool.id)
             if (receipt?.status === "compacted" && receipt.output !== undefined) {
               // Foreground jobs have no background marker. Their durable invocation receipt still owns recovery.
               yield* bus.publish(SessionEvent.Tool.Success, {
                 sessionID, assistantMessageID: message.id, id: tool.id,
                 content: [{ type: "text", text: SubagentCompletion.compactedText(childID, receipt.output) }],
-                metadata: { ...metadata, status: "compacted" }, executed: true,
+                metadata: { ...metadata, sessionID: childID, status: "compacted" }, executed: true,
               })
               continue
             }

@@ -55,6 +55,7 @@ const session = (
   summary_diffs: null,
   metadata: null,
   staged_context: null,
+  continuation: null,
   cost: 99,
   tokens_input: 99,
   tokens_output: 99,
@@ -1197,6 +1198,9 @@ describe("V1Migration database workflow", () => {
 
   test("attributes V1 global sessions to the V2 project of their directory", async () => {
     await using tmp = await tmpdir()
+    // TMPDIR may live inside the checkout; stop discovery at this deliberately
+    // non-repository boundary so plain directories cannot inherit the host repo.
+    await Bun.write(path.join(tmp.path, ".git"), "gitdir: ./missing-git-directory\n")
     const plain = path.join(tmp.path, "plain")
     const nested = path.join(plain, "nested")
     const repo = path.join(tmp.path, "repo")

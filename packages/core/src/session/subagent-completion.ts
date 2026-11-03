@@ -38,7 +38,7 @@ export const deliver = Effect.fnUntraced(function* (
       : input.taskStatus === "compacted" ? input.output : yield* sessions.compacted(recovery.childSessionID)
   // Joined jobs may span several admitted follow-ups. Their cached output is not a per-invocation result.
   const status = compacted !== undefined ? "compacted" : origin ? receipt?.status === "completed" ? "completed"
-    : receipt?.status === "interrupted" || receipt?.status === "superseded" ? "cancelled" : "error" : input.status
+    : receipt?.status === "interrupted" || receipt?.status === "superseded" || (receipt && input.status === "cancelled") ? "cancelled" : "error" : input.status
   const text =
     status === "compacted" ? `Task unfinished: the subagent stopped after compaction.\n\n${compacted}` : status === "completed"
       ? ((origin ? receipt?.output : input.output) ?? NO_TEXT)

@@ -84,9 +84,61 @@ Add `compaction` to any [OpenCode configuration file](/config):
 | --- | ---: | --- |
 | `auto` | `true` | Compact automatically near the context limit, and recover once when a provider rejects a request as too long. Manual compaction always works. |
 | `keep.tokens` | `15000` | Approximate recent conversation kept beside the summary. Larger values preserve more detail but leave less room for new work. |
+| `auto_continue` | `true` | In the custom sidecar build described below, set `false` to stop after a successful checkpoint until fresh explicit input arrives. |
+| `keep` | `{ "tokens": 15000 }` | In that custom build, `false` installs only the readable summary, without a retained raw conversation tail. |
 | `buffer` | `"15%"`, at least 16k | Share of the model's context window kept free. Automatic compaction starts once the conversation reaches the rest. Larger values compact earlier. |
 
 `keep.tokens` accepts a non-negative integer.
+
+### Custom sidecar checkpoint controls
+
+The `2.2.5-avalonia.dev` custom sidecar adds two independent opt-ins. They are not
+claims about availability in the stock OpenCode release or its published schema.
+
+```jsonc title="opencode.jsonc (custom sidecar)"
+{
+  "compaction": {
+    "auto_continue": false,
+    "keep": false,
+  },
+  "providers": {
+    "openai": { "settings": { "compaction": { "type": "summary" } } },
+  },
+}
+```
+
+| Choice | Behavior |
+| --- | --- |
+| Omit both settings | Existing automatic continuation and recent-context retention remain unchanged. |
+| `auto_continue: false` | Successful threshold, overflow-recovery and manual compactions install a durable pause. Failed or cancelled compactions do not install a new pause. |
+| `keep: false` | Replace the model-visible conversation with the readable summary only. Current instructions and tools remain; archived history is not deleted. |
+| `keep: { "tokens": 0 }` | Keep the existing latest-exchange behavior; this is **not** summary-only mode. |
+| Native opaque compaction | Either opt-in requires the selected provider/model policy to use `type: "summary"`. Incompatible settings fail with a configuration error, without silently changing policy or making a fallback model call. |
+
+A new explicit user admission after compaction **starts** releases the pause,
+including input queued or steered while the summary is being written. Older
+queued work, retries of an existing input ID, scheduled prompts, visible-only
+context, synthetic notices, idle hooks, forced resume and restart do not release it.
+
+```text
+checkpoint starts -> fresh user input arrives -> checkpoint installs -> input is promoted -> model continues
+checkpoint starts -> background notice arrives -> checkpoint installs -> notice stays pending
+```
+
+Work outside the actual compaction snapshot remains in the inbox. Background
+jobs continue running; their completion notices are admitted and acknowledged
+once but remain pending while paused. After fresh input releases the pause,
+normal idle behavior and later notices can wake the session until its next checkpoint.
+
+```text
+compacted child result = actual checkpoint summary + retained recent text (if enabled)
+status = compacted / unfinished, not task completed and not an error
+```
+
+Foreground, background and command-launched children return this checkpoint
+instead of a stale assistant answer. An explicit parent follow-up can release a
+child's pause. With `keep: false`, the child result contains just the summary,
+apart from the unfinished-status wrapper.
 
 ### Buffer
 
@@ -148,6 +200,7 @@ threshold              the held summary is swapped in; everything since it is ke
 | Falls back | Compaction summarizes as usual if too much conversation arrived since the held summary, or if the model, instructions, or start of the conversation changed. |
 | Skipped | Not used for native compaction, in sessions under about 64k tokens, right after a model switch, or when a provider rejects a request as too long. |
 | Storage | Held summaries live in memory and are lost on restart. |
+| Custom summary-only mode | `keep: false` disables speculative precomputation and ignores already-held or in-flight speculative summaries. |
 
 ## Providers
 
@@ -216,7 +269,7 @@ session's baseline; see [Instructions](/instructions).
 | Model | Summary compaction honors `agents.compaction.model`; otherwise it uses the session's model. Native compaction always uses the session's model. |
 | History | Compaction needs older conversation to replace. It cannot create room when a request is mostly fixed instructions and tool schemas. |
 | Size | If the conversation to compact is itself too long, OpenCode sends a shortened text version and may leave out the oldest exchanges. |
-| Recovery | A request rejected as too long is compacted and retried once. A second rejection is returned as an error. |
+| Recovery | A request rejected as too long is compacted and retried once by default. The custom sidecar's `auto_continue: false` pauses after a successful checkpoint instead. A second rejection is returned as an error. |
 | Storage | Earlier messages remain stored even when they are no longer sent to the model. |
 
 For example, compaction cannot help here:

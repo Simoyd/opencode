@@ -17,6 +17,7 @@ import { Session } from "@opencode/core/session"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionEvent } from "@opencode/core/session/event"
+import { SessionContinuation } from "@opencode/core/session/continuation"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionRunner } from "@opencode/core/session/runner/index"
@@ -33,6 +34,56 @@ const it = testEffect(
 )
 
 describe("SessionExecution lifecycle", () => {
+  it.effect("restart after checkpoint before settlement preserves pause and admits command-child completion exactly once", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const jobs = yield* Job.Service
+      const parent = Session.ID.create()
+      const child = Session.ID.create()
+      yield* seedSessions(database, [parent], { time_suspended: 1 })
+      yield* seedSessions(database, [child], { parent_id: parent, time_suspended: 1 })
+      yield* jobs.start({ id: child, type: "subagent", recovery: {
+        kind: "subagent", parentSessionID: parent, childSessionID: child, agent: "reviewer", description: "Command job without origin",
+      }, run: Effect.never })
+      yield* jobs.background(child)
+      const marker = (yield* jobs.pendingBackground)[0]
+      yield* seedInbox(database, parent, ["queue"])
+      for (const sessionID of [parent, child]) {
+        yield* bus.publish(SessionEvent.Compaction.Started, { sessionID, reason: "auto" })
+        yield* bus.publish(SessionEvent.Compaction.Ended, { sessionID, reason: "auto", text: `Checkpoint ${sessionID}`, pause: true })
+      }
+      const drained: Session.ID[] = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const restarted = yield* Job.make.pipe(Scope.provide(scope))
+      const context = yield* buildExecution(scope, ({ sessionID }) => Effect.sync(() => { drained.push(sessionID) }), undefined, restarted)
+      const execution = Context.get(context, SessionExecution.Service)
+      const restart = Context.get(context, SessionRestart.Service)
+      yield* restart.resumeSuspendedSessions
+      yield* execution.resume(parent)
+      yield* execution.resume(child)
+      yield* execution.wake(parent)
+      yield* execution.awaitIdle(parent)
+      expect(drained).toEqual([])
+      expect(yield* claims(database)).toEqual({ [parent]: false, [child]: false })
+      expect(yield* SessionContinuation.paused(database.db, parent)).toBe(true)
+      expect(yield* SessionContinuation.paused(database.db, child)).toBe(true)
+      expect(yield* store.compacted(child)).toBe(`Checkpoint ${child}`)
+      const inbox = yield* SessionInbox.list(database.db, parent)
+      expect(inbox).toHaveLength(2)
+      expect(inbox.find((item) => item.id === marker.notificationID)).toMatchObject({
+        type: "synthetic", payload: { metadata: { state: "compacted" } },
+      })
+      expect(JSON.stringify(inbox)).toContain(`Checkpoint ${child}`)
+      expect(yield* restarted.pendingBackground).toEqual([])
+      yield* restart.resumeSuspendedSessions
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual(inbox)
+      expect(drained).toEqual([])
+    }),
+  )
+
   test("classifies success and typed failure terminals", () => {
     expect(SessionExecution.terminal(Exit.succeed(undefined))).toEqual({ type: "succeeded" })
     expect(
