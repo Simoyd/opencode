@@ -216,7 +216,11 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           }),
         )
       }
-      const url = HttpServer.formatAddress(server.address)
+      // Private readiness/registration requires an explicit port; the upstream
+      // URL formatter intentionally elides HTTP's default :80.
+      const url = profile && NetAddress.isInetAddress(server.address)
+        ? serviceURL(NetAddress.formatIp(server.address.address), server.address.port)
+        : HttpServer.formatAddress(server.address)
       const connection = profile?.publish
         ? yield* Effect.try(() => profile.publish!({ id: instanceID, version: OPENCODE_VERSION, url, pid: process.pid, password }))
         : undefined
