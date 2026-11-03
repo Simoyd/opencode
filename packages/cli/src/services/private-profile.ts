@@ -7,6 +7,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { OPENCODE_VERSION } from "../version"
+import { PrivateProfileConfig } from "./private-profile-config"
 
 const Identity = Schema.Struct({
   source: Schema.String,
@@ -33,7 +34,6 @@ export const acquire = Effect.fnUntraced(function* () {
   const helper = process.env.OPENCODE_AVALONIA_NATIVE_API_MODE === "connect"
   if (helper && process.stdout.isTTY)
     return yield* Effect.fail(new Error("Private native API connection output must be redirected"))
-  const enabled = helper || process.env.OPENCODE_AVALONIA_NATIVE_API_ACCESS === "1"
   const identity = {
     source: process.env.OPENCODE_AVALONIA_NATIVE_SOURCE ?? "",
     sha256: process.env.OPENCODE_AVALONIA_NATIVE_SHA256 ?? "",
@@ -107,6 +107,8 @@ export const acquire = Effect.fnUntraced(function* () {
   // lock is released, so a late finalizer cannot remove the next owner's grant.
   yield* Effect.try(() => fs.rmSync(file, { force: true }))
   yield* Effect.addFinalizer(() => Effect.sync(() => fs.rmSync(file, { force: true })))
+  const configuredAccess = yield* PrivateProfileConfig.read(root)
+  const enabled = helper || configuredAccess
   return {
     helper,
     publish: enabled ? (info: Omit<Registration, "identity">) => {

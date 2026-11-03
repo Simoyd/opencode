@@ -456,6 +456,15 @@ function normalizeExperimental(
     if (!isRecord(input.experimental)) invalid(["experimental"], diagnostics)
     if (isRecord(input.experimental)) {
       const experimental = input.experimental
+      if (own(experimental, "avalonia")) {
+        const value = decodeEncoded(
+          ConfigExperimental.Info.fields.avalonia,
+          experimental.avalonia,
+          ["experimental", "avalonia"],
+          diagnostics,
+        )
+        if (value !== undefined) result.avalonia = value
+      }
       unsupportedExperimental.forEach((key) =>
         unsupportedIfPresent(experimental, key, ["experimental", key], diagnostics),
       )

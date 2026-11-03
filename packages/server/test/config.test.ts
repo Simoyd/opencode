@@ -71,6 +71,7 @@ it.live("updates the global shell without replacing unrelated JSONC", () =>
         `{
   // keep this comment
   "model": "provider/model",
+  "experimental": { "avalonia": { "native_api_access": true }, "unrecognized_fixture": { "keep": true } },
   "shell": "bash"
 }
 `,
@@ -90,6 +91,8 @@ it.live("updates the global shell without replacing unrelated JSONC", () =>
     expect(text).toContain("// keep this comment")
     expect(text).toContain('"model": "provider/model"')
     expect(text).toContain('"shell": "/bin/zsh"')
+    expect(text).toContain('"native_api_access": true')
+    expect(text).toContain('"unrecognized_fixture": { "keep": true }')
 
     const shells = yield* Effect.promise(() =>
       fetch(new URL("/api/config/shell", server.base), { headers: server.headers }),

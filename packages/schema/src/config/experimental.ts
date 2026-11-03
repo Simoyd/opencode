@@ -6,6 +6,12 @@ import { ConfigModel } from "./model.js"
 import { ConfigPolicy } from "./policy.js"
 
 export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
+  avalonia: Schema.Struct({
+    native_api_access: Schema.Boolean.pipe(optional).annotate({
+      description:
+        "Custom private-sidecar extension: allow trusted local native API attachment. Read only from the private profile's global opencode.json(c) at process startup, never project config. Defaults to false. Ordinary OpenCode servers ignore this permission.",
+    }),
+  }).pipe(optional),
   portable_shell_scanner: Schema.Boolean.pipe(optional).annotate({
     description: "Deprecated: the built-in shell permission scanner is now always enabled.",
   }),

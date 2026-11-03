@@ -2636,6 +2636,7 @@ export type ConfigEntry =
           }
         }
         experimental?: {
+          avalonia?: { native_api_access?: boolean }
           portable_shell_scanner?: boolean
           todo?: boolean
           background_compaction?: boolean
