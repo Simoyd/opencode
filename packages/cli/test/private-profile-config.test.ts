@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import { parse } from "jsonc-parser"
 import path from "node:path"
+import fs from "node:fs/promises"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { withEnv } from "../../core/test/fixture/env"
 import { ConfigNormalize } from "../../core/src/config/normalize"
@@ -70,6 +71,15 @@ test("only the explicit profile directory can grant access, not environment or p
   }, () => Effect.gen(function* () {
     expect(yield* PrivateProfileConfig.read(directory.path)).toBe(false)
   })))
+})
+
+test("an unreadable higher-priority config does not fall back to an enabling value", async () => {
+  await using directory = await tmpdir()
+  await Bun.write(path.join(directory.path, "config/opencode.json"), enabled)
+  // A directory at the file path gives a deterministic IO failure even as root.
+  await fs.mkdir(path.join(directory.path, "config/opencode.jsonc"))
+  await expect(Effect.runPromise(PrivateProfileConfig.read(directory.path)))
+    .rejects.toThrow("cannot determine native API access permission")
 })
 
 test("native schema normalization and ordinary writers preserve the documented extension", async () => {
