@@ -17,6 +17,7 @@ import { PortOwner } from "./services/port-owner"
 import { ServiceConfig } from "./services/service-config"
 import { RetainedImage } from "./services/retained-image"
 import { ServiceRegistration } from "./services/service-registration"
+import { PrivateProfile } from "./services/private-profile"
 import { RemoteTunnel } from "./services/remote-tunnel"
 import { WebUi } from "./services/web-ui"
 import { databasePath } from "./database-path"
@@ -69,6 +70,11 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
     )
   return yield* Effect.scoped(
     Effect.gen(function* () {
+      const profile = yield* PrivateProfile.acquire()
+      if (profile && "connection" in profile) {
+        console.log("__OCA_NATIVE_CONNECTION__ " + JSON.stringify({ ...profile.connection, borrowed: true }))
+        return yield* options.mode === "stdio" ? waitForStdinClose() : Effect.never
+      }
       const foreground = options.mode === "default"
       const serviceOptions = options.mode === "service" ? yield* ServiceConfig.options() : undefined
       const config = options.mode === "service" ? yield* ServiceConfig.read() : {}
@@ -211,6 +217,12 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
         )
       }
       const url = HttpServer.formatAddress(server.address)
+      const connection = profile?.publish
+        ? yield* Effect.try(() => profile.publish!({ id: instanceID, version: OPENCODE_VERSION, url, pid: process.pid, password }))
+        : undefined
+      if (profile?.helper && connection) {
+        console.log("__OCA_NATIVE_CONNECTION__ " + JSON.stringify({ ...connection, borrowed: false }))
+      }
       console.log(options.mode === "stdio" ? JSON.stringify({ url }) : `server listening on ${url}`)
       if (foreground && !environmentPassword) console.log(`server password ${password}`)
       return yield* options.mode === "service"
