@@ -129,6 +129,7 @@ export interface Interface {
   readonly visibleContext: (input: Parameters<Session.Handle["visibleContext"]>[0] & { sessionID: SessionSchema.ID }) => ReturnType<Session.Handle["visibleContext"]>
   readonly bindSubagent: (origin: SessionSubagent.Origin) => Effect.Effect<void>
   readonly subagent: SessionStore.Interface["subagent"]
+  readonly compacted: SessionStore.Interface["compacted"]
   readonly transcript: SessionStore.Interface["transcript"]
   /** A cursor carries the filters of the request that produced it, so filters passed with a cursor are ignored. */
   readonly list: (input?: ListFilter & { readonly limit?: number; readonly cursor?: ListCursor }) => Effect.Effect<
@@ -453,6 +454,7 @@ const layer = Layer.effect(
       }),
       transcript: store.transcript,
       subagent: store.subagent,
+      compacted: store.compacted,
       bindSubagent: (origin) => bus.publish(SessionEvent.Tool.SubagentBound, { sessionID: origin.parentSessionID,
         assistantMessageID: origin.parentMessageID, id: origin.toolCallID, experimental: { subagent: origin } }).pipe(Effect.asVoid),
       context: Effect.fn("Session.context")(function* (sessionID) {

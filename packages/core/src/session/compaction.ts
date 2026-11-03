@@ -42,10 +42,11 @@ import { SessionUsage } from "./usage.js"
 
 export type Settings = {
   auto: boolean
+  autoContinue: boolean
   /** Room kept free below the model's limits before compacting: a share such as "20%", or tokens. Unset keeps 15%, and at least 16k, free. */
   buffer?: number | string
   /** Tokens of recent conversation kept verbatim beside the summary. */
-  keep: number
+  keep: number | false
   /** Summarize in the background as the context nears the threshold, so automatic compaction can swap it in. */
   precompute: boolean
 }
@@ -66,7 +67,7 @@ export type Trigger =
 export type Outcome =
   /** Only `auto` skips: the context fits, or automatic compaction is off. */
   | { readonly status: "skipped" }
-  | { readonly status: "completed" }
+  | { readonly status: "completed"; readonly autoContinue?: false }
   | { readonly status: "failed"; readonly error: SessionError.Error }
 
 export interface Interface extends State.Transformable<Editor> {
@@ -260,7 +261,7 @@ export const layer = Layer.effect(
 
     const state = State.create<Settings, Editor>({
       name: "session-compaction",
-      initial: () => ({ auto: true, keep: 15_000, precompute: false }),
+      initial: () => ({ auto: true, autoContinue: true, keep: 15_000, precompute: false }),
       editor: (settings) => ({
         configure: (update) => {
           Object.assign(settings, update)
@@ -315,15 +316,22 @@ export const layer = Layer.effect(
       // opens here, before any wait, so a background summary still being written shows as a running compaction.
       if (trigger.reason !== "manual")
         yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto" })
+      const textOnly = !settings.autoContinue || settings.keep === false
+      const incompatible = { error: { type: "compaction.config",
+        message: 'compaction.auto_continue: false or compaction.keep: false requires text-summary compaction. Set the selected provider/model compaction policy to { "type": "summary" }, or restore auto_continue: true and keep: { tokens: 15000 }. Native opaque compaction was not changed.' } }
+      if ((native || model.context.model.compaction?.type === "native") && textOnly) {
+        if (held) yield* Fiber.interrupt(held.fiber)
+        return yield* publish(selected, incompatible)
+      }
       const swapped = held ? yield* usePrecomputed(selected, held, budget, settings) : undefined
       const compaction = swapped
         ? Effect.succeed(swapped)
-        : native
+        : native && settings.keep !== false
           ? compactNatively(selected, budget, settings.keep)
           : summarize(selected, budget, settings.keep)
       return yield* compaction.pipe(
         Effect.matchEffect({
-          onSuccess: (result) => publish(selected, result),
+          onSuccess: (result) => publish(selected, textOnly && result.native ? incompatible : result, !settings.autoContinue),
           onFailure: (failure) => publish(selected, failure),
         }),
       )
@@ -341,7 +349,7 @@ export const layer = Layer.effect(
       given?: Estimate,
     ) {
       const settings = state.get()
-      if (!settings.precompute || !settings.auto) return
+      if (!settings.precompute || !settings.auto || settings.keep === false) return
       const context = yield* load
       if (context.model.compaction?.type === "native") return
       const ceiling = calculateCeiling(context.model.limit, settings.buffer)
@@ -404,6 +412,7 @@ export const layer = Layer.effect(
       const index = heldIndex(held, context)
       const usable =
         settings.precompute &&
+        settings.keep !== false &&
         trigger.reason !== "overflow" &&
         context.model.compaction?.type !== "native" &&
         index >= 0 &&
@@ -454,7 +463,7 @@ export const layer = Layer.effect(
     const summarize = Effect.fnUntraced(function* (
       trigger: Trigger,
       budget: number,
-      keep: number,
+      keep: number | false,
       background?: Background,
     ): Effect.fn.Return<Result, Failure> {
       const context = trigger.context
@@ -462,7 +471,7 @@ export const layer = Layer.effect(
       const split = splitConversation(messages, keep)
       if (split === undefined) return yield* Effect.fail(NOTHING_TO_COMPACT)
       // A background summary covers all of its messages; what follows them is kept when it is swapped in.
-      const keepID = background ? undefined : split.keepID
+      const keepID = background || keep === false ? undefined : split.keepID
 
       const previous = previousCompaction(messages)
       const prompt = buildPrompt(previous !== undefined, previous?.summary.includes(LEGACY_HEADING) ?? false)
@@ -522,6 +531,11 @@ export const layer = Layer.effect(
         { fit: fit - overhead, history: withoutTail(prepared.request, keepID), measured },
         background,
       )
+      if (keep === false) {
+        // Hooks cannot restore a tail excluded by the user's checkpoint policy.
+        const { keepID: _, recent: __, ...metadata } = result.metadata ?? {}
+        return { ...result, metadata }
+      }
       if (!keepID) return result
       // A compaction hook may choose its own kept range.
       return { ...result, metadata: { keepID, ...result.metadata } }
@@ -890,6 +904,7 @@ export const layer = Layer.effect(
     const publish = Effect.fnUntraced(function* (
       trigger: Trigger,
       outcome: Result | Failure,
+      pause = false,
     ): Effect.fn.Return<Outcome> {
       const context = trigger.context
       const sessionID = context.session.id
@@ -915,11 +930,12 @@ export const layer = Layer.effect(
           model: context.model.ref,
           native: outcome.native,
           text: outcome.text,
+          ...(pause ? { pause: true } : {}),
           ...usage,
         },
         { metadata: outcome.metadata },
       )
-      return { status: "completed" }
+      return { status: "completed", ...(pause ? { autoContinue: false as const } : {}) }
     })
 
     return Service.of({
@@ -983,12 +999,13 @@ const transcript = (context: SessionContext.Loaded, messages: ReadonlyArray<Sess
  * The newest messages within `keep` tokens, from `keepID` on, are kept verbatim beside the summary.
  * Undefined when there is nothing to compact.
  */
-const splitConversation = (messages: ReadonlyArray<SessionMessage.Info>, keep: number) => {
+const splitConversation = (messages: ReadonlyArray<SessionMessage.Info>, keep: number | false) => {
   const entries = messages.flatMap((message) => {
     const text = SessionRecentText.messageToText(message)
     return text ? [{ message, text }] : []
   })
   if (entries.length === 0) return undefined
+  if (keep === false) return {}
 
   const first = entries[recentStart(entries, keep, previousCompaction(messages))]
   return {

@@ -630,6 +630,7 @@ export type SessionMessageIdle = {
   time: { created: number }
   type: "idle"
   outcome: "succeeded" | "failed" | "interrupted"
+  reason?: "compaction"
   error?: SessionStructuredError
 }
 
@@ -1099,7 +1100,7 @@ export type SessionSubagentReceipt = {
   through: number
   current: boolean
   routing: boolean
-  status: "pending" | "running" | "completed" | "error" | "interrupted" | "superseded"
+  status: "pending" | "running" | "completed" | "compacted" | "error" | "interrupted" | "superseded"
   started?: number
   completed?: number
   output?: string
@@ -1374,7 +1375,7 @@ export type SessionExecutionSucceeded = {
   type: "session.execution.succeeded"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID }
+  data: { sessionID: SessionID; reason?: "compaction" }
 }
 
 export type SessionExecutionFailed = {
@@ -1680,6 +1681,7 @@ export type SessionCompactionEnded = {
     model?: ModelRef
     native?: SessionMessageNative1
     text: string
+    pause?: boolean
     cost?: MoneyUSD
     tokens?: TokenUsageInfo
   }
@@ -2564,7 +2566,12 @@ export type ConfigEntry =
                 }
           }
         }
-        compaction?: { auto?: boolean; keep?: { tokens?: number }; buffer?: ConfigCompactionPercent | number }
+        compaction?: {
+          auto?: boolean
+          auto_continue?: boolean
+          keep?: false | { tokens?: number }
+          buffer?: ConfigCompactionPercent | number
+        }
         skills?: Array<string>
         commands?: {
           [x: string]: {
@@ -2817,7 +2824,7 @@ export type SessionInboxEnqueued = {
   type: "session.inbox.enqueued"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID; inboxID: SessionMessageID; item: SessionInboxItem }
+  data: { sessionID: SessionID; inboxID: SessionMessageID; item: SessionInboxItem; explicit?: boolean }
 }
 
 export type SessionMessageAssistantContentEncoded =

@@ -51,6 +51,8 @@ export const SessionTable = sqliteTable(
     metadata: text({ mode: "json" }).$type<Session.Metadata>(),
     // Private model input, not host metadata (which is public and inherited by children/forks).
     staged_context: text({ mode: "json" }).$type<ReadonlyArray<SessionContextInput.Pending>>(),
+    /** Ordered admission/compaction facts folded by the session projector; never host metadata. */
+    continuation: text({ mode: "json" }).$type<{ input?: number; started?: number; paused?: number }>(),
     cost: real().notNull().default(0),
     tokens_input: integer().notNull().default(0),
     tokens_output: integer().notNull().default(0),

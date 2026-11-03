@@ -192,6 +192,7 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     readonly id: SessionMessage.ID
     readonly sessionID: SessionSchema.ID
     readonly item: Item & { readonly type: Type }
+    readonly explicit?: boolean
   }) {
     const existing = yield* reconcile({ ...request, type: request.item.type, delivery: request.item.delivery })
     if (existing !== undefined) return existing
@@ -200,6 +201,7 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
         inboxID: request.id,
         sessionID: request.sessionID,
         item: request.item,
+        explicit: request.explicit,
       })
       .pipe(
         Effect.map((event) =>

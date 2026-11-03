@@ -3,9 +3,11 @@ export * as SessionRestart from "./restart.js"
 import { Context, Effect, Layer } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Bus } from "../../bus.js"
+import { Database } from "../../database/database.js"
 import { Job } from "../../job.js"
 import { Session } from "../../session.js"
 import { SessionEvent } from "../event.js"
+import { SessionContinuation } from "../continuation.js"
 import { SessionExecution } from "../execution.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
@@ -68,6 +70,7 @@ export const layer = (options?: Options) =>
     Service,
     Effect.gen(function* () {
       const store = yield* SessionStore.Service
+      const db = (yield* Database.Service).db
       const execution = yield* SessionExecution.Service
       const bus = yield* Bus.Service
       const jobs = yield* Job.Service
@@ -76,6 +79,12 @@ export const layer = (options?: Options) =>
       const maxAttempts = options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
 
       const prepareResume = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+        if (yield* SessionContinuation.paused(db, sessionID)) {
+          // A crash after the checkpoint but before execution settlement must never run the model again.
+          yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID, reason: "compaction" },
+            { commit: () => store.release(sessionID) })
+          return false
+        }
         // Durable before the resume runs, so a crash inside the resumed turn is
         // counted by the next sweep and the budget cannot be dodged.
         const attempts = yield* store.countResume(sessionID)
@@ -177,13 +186,13 @@ export const layer = (options?: Options) =>
         if (recovery.experimental) {
           const origin = recovery.experimental.subagent
           const receipt = yield* store.subagent(origin.parentSessionID, origin.parentMessageID, origin.toolCallID)
-          if (!receipt || receipt.origin.promptID !== origin.promptID || !receipt.current) {
+          if (!receipt || receipt.origin.promptID !== origin.promptID || (!receipt.current && receipt.status !== "compacted")) {
             yield* jobs.completeBackground(background.notificationID)
             return
           }
         }
 
-        const notify = Effect.fnUntraced(function* (result: Pick<Job.Background, "status" | "output" | "error">) {
+        const notify = Effect.fnUntraced(function* (result: Pick<Job.Background, "status" | "taskStatus" | "output" | "error">) {
           yield* SubagentCompletion.deliver(sessions, jobs, {
             ...result,
             recovery,
@@ -198,7 +207,9 @@ export const layer = (options?: Options) =>
         }
         if (yield* execution.isActive(recovery.childSessionID)) return
         if (!(yield* prepareResume(recovery.childSessionID))) {
-          yield* notify({ status: "error", error: RESUME_EXHAUSTED.message })
+          const compacted = yield* store.compacted(recovery.childSessionID)
+          yield* notify(compacted === undefined ? { status: "error", error: RESUME_EXHAUSTED.message }
+            : { status: "completed", taskStatus: "compacted", output: compacted })
           return
         }
 
@@ -213,8 +224,12 @@ export const layer = (options?: Options) =>
               if (recovery.experimental) {
                 const origin = recovery.experimental.subagent
                 const receipt = yield* store.subagent(origin.parentSessionID, origin.parentMessageID, origin.toolCallID)
+                if (receipt?.status === "compacted" && receipt.output !== undefined)
+                  return { output: receipt.output, taskStatus: "compacted" as const }
                 return receipt?.output ?? SubagentCompletion.NO_TEXT
               }
+              const compacted = yield* store.compacted(recovery.childSessionID)
+              if (compacted !== undefined) return { output: compacted, taskStatus: "compacted" as const }
               const messages = yield* store.context(recovery.childSessionID)
               return SubagentCompletion.text(messages.findLast((message) =>
                 message.type === "assistant" && message.time.completed !== undefined && message.error === undefined))
@@ -274,5 +289,5 @@ export const layer = (options?: Options) =>
 export const node = makeGlobalNode({
   service: Service,
   layer: layer(),
-  deps: [SessionStore.node, SessionExecution.node, Bus.node, Job.node, Session.node],
+  deps: [SessionStore.node, SessionExecution.node, Bus.node, Job.node, Session.node, Database.node],
 })

@@ -51,7 +51,7 @@ export const Input = Schema.Struct({
 
 export const Output = Schema.Struct({
   sessionID: SessionSchema.ID,
-  status: Schema.Literals(["completed", "running"]),
+  status: Schema.Literals(["completed", "compacted", "running"]),
   output: Schema.String,
 })
 export const description = [
@@ -284,11 +284,11 @@ export const Plugin = {
               if (result?.info.status === "cancelled")
                 return yield* new ToolFailure({ message: `Subagent cancelled (sessionID: ${child.id})` })
               const receipt = yield* sessions.subagent(context.sessionID, context.messageID, context.id)
-              if (!result || receipt?.status !== "completed")
+              if (!result || (receipt?.status !== "completed" && receipt?.status !== "compacted"))
                 return yield* new ToolFailure({ message: `Subagent invocation did not complete (sessionID: ${child.id}, state: ${receipt?.status ?? "unavailable"})` })
               return {
                 sessionID: child.id,
-                status: "completed" as const,
+                status: receipt.status,
                 output: receipt?.output ?? SubagentCompletion.NO_TEXT,
                 origin,
               }
@@ -296,7 +296,7 @@ export const Plugin = {
               Effect.map((output) => ({
                 output: { sessionID: output.sessionID, status: output.status, output: output.output },
                 content:
-                  output.status === "completed"
+                  output.status === "compacted" ? SubagentCompletion.compactedText(output.sessionID, output.output) : output.status === "completed"
                     ? `<subagent sessionID="${output.sessionID}" state="completed">\n${output.output}\n</subagent>`
                     : output.output,
                 metadata: { sessionID: output.sessionID, status: output.status, experimental: { subagent: output.origin } },

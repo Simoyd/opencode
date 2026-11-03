@@ -8,6 +8,8 @@ import { Bus } from "../../bus.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
+import { SessionContinuation } from "../continuation.js"
+import { SubagentCompletion } from "../subagent-completion.js"
 import { SessionContext } from "../context.js"
 import { SessionContextInput } from "../context-input.js"
 import { SessionEvent } from "../event.js"
@@ -81,6 +83,10 @@ const layer = Layer.effect(
         Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
             while (true) {
+              if (yield* SessionContinuation.paused(db, sessionID)) {
+                const control = yield* SessionInbox.nextPromotable(db, sessionID, "input")
+                if (control?.type !== "compaction" && control?.type !== "move") return DrainResult.Complete()
+              }
               if (lifecycle.isClosed()) {
                 yield* restore(modelTransport.close(sessionID))
                 return DrainResult.Reloaded({
@@ -234,9 +240,12 @@ const layer = Layer.effect(
       const retry = yield* SessionRunnerRetry.make(bus, sessionID)
       let initial: SessionContext.Loaded | undefined = first
       let recoverOverflow = true
+      let awaitInput = false
       let recoverContinuation = true
       return yield* Effect.gen(function* () {
       while (true) {
+        // Compaction recovery and retries must pass the same durable gate as a fresh drain.
+        if (yield* SessionContinuation.paused(db, sessionID)) return false
         // Reuse boundary preparation once; retries refresh context without delivering more input.
         const loaded = initial ?? (yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load)))
         initial = undefined
@@ -244,6 +253,8 @@ const layer = Layer.effect(
         const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
         if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
         if (compacted.status === "completed") {
+          // Even when a fresh prompt rearmed during the summary, return to inbox promotion before another call.
+          if (compacted.autoContinue === false) return false
           assistantMessageID = SessionMessage.ID.create()
           continue
         }
@@ -319,7 +330,12 @@ const layer = Layer.effect(
             recoverOverflow
               ? compaction
                   .compact({ reason: "overflow", context: loaded, estimate })
-                  .pipe(Effect.map((result) => result.status === "completed"))
+                  .pipe(Effect.flatMap((result) => {
+                    if (result.status === "failed" && result.error.type === "compaction.config")
+                      return Effect.fail(new StepFailedError({ error: result.error }))
+                    awaitInput = result.status === "completed" && result.autoContinue === false
+                    return Effect.succeed(result.status === "completed")
+                  }))
               : Effect.succeed(false),
           ),
         })
@@ -382,6 +398,7 @@ const layer = Layer.effect(
           Compacted: Effect.fnUntraced(function* () {
             recoverOverflow = false
             assistantMessageID = SessionMessage.ID.create()
+            if (awaitInput) return false
           }),
           RecoverFull: Effect.fnUntraced(function* () {
             recoverContinuation = false
@@ -433,6 +450,18 @@ const layer = Layer.effect(
           const metadata = tool.state.status === "running" ? tool.state.metadata : undefined
           const childID =
             tool.name === "subagent" && typeof metadata?.sessionID === "string" ? metadata.sessionID : undefined
+          if (childID) {
+            const receipt = yield* store.subagent(sessionID, message.id, tool.id)
+            if (receipt?.status === "compacted" && receipt.output !== undefined) {
+              // Foreground jobs have no background marker. Their durable invocation receipt still owns recovery.
+              yield* bus.publish(SessionEvent.Tool.Success, {
+                sessionID, assistantMessageID: message.id, id: tool.id,
+                content: [{ type: "text", text: SubagentCompletion.compactedText(childID, receipt.output) }],
+                metadata: { ...metadata, status: "compacted" }, executed: true,
+              })
+              continue
+            }
+          }
           yield* bus.publish(SessionEvent.Tool.Failed, {
             sessionID,
             assistantMessageID: message.id,

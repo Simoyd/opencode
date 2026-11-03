@@ -36,6 +36,7 @@ const Background = Schema.Struct({
   ]),
   status: Schema.Literals(["running", "completed", "error", "cancelled"]),
   output: Schema.optionalKey(Schema.String),
+  taskStatus: Schema.optionalKey(Schema.Literal("compacted")),
   error: Schema.optionalKey(Schema.String),
 })
 
@@ -54,6 +55,8 @@ export type Info = {
   started_at: number
   completed_at?: number
   output?: string
+  /** Successful execution can stop at a checkpoint without completing its assigned task. */
+  taskStatus?: "compacted"
   error?: string
   metadata?: Record<string, unknown>
   notificationID?: SessionMessage.ID
@@ -108,7 +111,7 @@ export type StartInput = {
   metadata?: Record<string, unknown>
   recovery?: Recovery
   notificationID?: SessionMessage.ID
-  run: Effect.Effect<string, unknown>
+  run: Effect.Effect<string | { output: string; taskStatus: "compacted" }, unknown>
 }
 
 export type WaitInput = {
@@ -235,6 +238,7 @@ export const make = Effect.gen(function* () {
       title: recoveryTitle(job, job.recovery),
       status: job.info.status,
       output: job.info.output ?? null,
+      task_status: job.info.taskStatus ?? null,
       error: job.info.error ?? null,
       recovery: job.recovery,
       time_created: job.info.started_at,
@@ -248,6 +252,7 @@ export const make = Effect.gen(function* () {
         set: {
           status: values.status,
           output: values.output,
+          task_status: values.task_status,
           error: values.error,
           recovery: values.recovery,
           time_updated: now,
@@ -257,7 +262,7 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.orDie)
   })
 
-  const settle = Effect.fnUntraced(function* (id: string, scope: Scope.Closeable, exit: Exit.Exit<string, unknown>) {
+  const settle = Effect.fnUntraced(function* (id: string, scope: Scope.Closeable, exit: Exit.Exit<Effect.Success<StartInput["run"]>, unknown>) {
     const completed_at = yield* Clock.currentTimeMillis
     const result = yield* SynchronizedRef.modifyEffect(
       state.jobs,
@@ -278,7 +283,7 @@ export const make = Effect.gen(function* () {
             ...job.info,
             status,
             completed_at,
-            ...(Exit.isSuccess(exit) ? { output: exit.value } : {}),
+            ...(Exit.isSuccess(exit) ? typeof exit.value === "string" ? { output: exit.value } : exit.value : {}),
             ...(Exit.isFailure(exit) ? { error: errorText(exit.cause) } : {}),
           },
         }
@@ -533,6 +538,7 @@ export const make = Effect.gen(function* () {
         recovery: row.recovery,
         status: row.status,
         ...(row.output !== null ? { output: row.output } : {}),
+        ...(row.task_status !== null ? { taskStatus: row.task_status } : {}),
         ...(row.error !== null ? { error: row.error } : {}),
       }),
     )

@@ -371,7 +371,7 @@ function normalizeCompaction(
       )
     : undefined
   const nativeKeep = isRecord(input.compaction.keep) ? input.compaction.keep : undefined
-  if (own(input.compaction, "keep") && !nativeKeep) invalid(["compaction", "keep"], diagnostics)
+  if (own(input.compaction, "keep") && !nativeKeep && input.compaction.keep !== false) invalid(["compaction", "keep"], diagnostics)
   const nativeTokens =
     nativeKeep && own(nativeKeep, "tokens")
       ? decodeEncoded(
@@ -383,6 +383,12 @@ function normalizeCompaction(
       : undefined
   const tokens = prefer(legacyTokens, nativeTokens, ["compaction", "keep", "tokens"], diagnostics)
   if (tokens !== undefined) result.keep = { tokens }
+  if (input.compaction.keep === false) result.keep = false
+  if (own(input.compaction, "auto_continue")) {
+    const value = decodeEncoded(ConfigCompaction.Info.fields.auto_continue, input.compaction.auto_continue,
+      ["compaction", "auto_continue"], diagnostics)
+    if (value !== undefined) result.auto_continue = value
+  }
   const legacyBuffer = own(input.compaction, "reserved")
     ? decodeEncoded(
         ConfigCompaction.Info.fields.buffer,

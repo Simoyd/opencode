@@ -114,6 +114,7 @@ function countLabel(count: number, total: number, query: string) {
 }
 
 function subagentStatusLabel(status: FooterSubagentTab["status"]) {
+  if (status === "compacted") return "compacted / unfinished"
   if (status === "completed") {
     return "done"
   }

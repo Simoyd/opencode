@@ -24,7 +24,7 @@ export const Receipt = Schema.Struct({
   through: Schema.Int,
   current: Schema.Boolean,
   routing: Schema.Boolean,
-  status: Schema.Literals(["pending", "running", "completed", "error", "interrupted", "superseded"]),
+  status: Schema.Literals(["pending", "running", "completed", "compacted", "error", "interrupted", "superseded"]),
   started: Schema.Finite.pipe(optional),
   completed: Schema.Finite.pipe(optional),
   output: Schema.String.pipe(optional),

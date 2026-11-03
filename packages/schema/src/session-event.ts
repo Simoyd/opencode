@@ -225,6 +225,8 @@ export const InboxEnqueued = Event.durable({
   schema: {
     ...InboxRef,
     item: SessionInbox.Item,
+    /** Producer provenance, not inferred from the message's role or metadata. */
+    explicit: Schema.Boolean.pipe(optional),
   },
 })
 export type InboxEnqueued = typeof InboxEnqueued.Type
@@ -265,7 +267,8 @@ export namespace Execution {
   export const Started = Event.durable({ type: "session.execution.started", ...options, schema: Base })
   export type Started = typeof Started.Type
 
-  export const Succeeded = Event.durable({ type: "session.execution.succeeded", ...options, schema: Base })
+  export const Succeeded = Event.durable({ type: "session.execution.succeeded", ...options,
+    schema: { ...Base, reason: Schema.Literal("compaction").pipe(optional) } })
   export type Succeeded = typeof Succeeded.Type
 
   export const Failed = Event.durable({
@@ -657,6 +660,8 @@ export namespace Compaction {
       model: SessionMessage.CompactionCompleted.fields.model,
       native: SessionMessage.CompactionCompleted.fields.native,
       text: Schema.String,
+      /** Wait for explicit input admitted after this compaction started. */
+      pause: Schema.Boolean.pipe(optional),
       // Repeats the internal `session.usage.recorded` figures: that event never reaches clients, and it
       // stays the accounting source for session totals and stats.
       cost: SessionMessage.CompactionCompleted.fields.cost,

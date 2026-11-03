@@ -314,6 +314,7 @@ export const Idle = Schema.Struct({
   ...Base,
   type: Schema.tag("idle"),
   outcome: Schema.Literals(["succeeded", "failed", "interrupted"]),
+  reason: Schema.Literal("compaction").pipe(optional),
   error: SessionError.Error.pipe(optional),
 }).annotate({ identifier: "Session.Message.Idle" })
 

@@ -17,7 +17,7 @@ function statusColor(theme: RunFooterTheme, status: FooterSubagentTab["status"])
     return theme.success
   }
 
-  if (status === "cancelled") {
+  if (status === "cancelled" || status === "compacted") {
     return theme.muted
   }
 
@@ -33,7 +33,7 @@ function statusIcon(status: FooterSubagentTab["status"], mono: boolean) {
     return mono ? "*" : "●"
   }
 
-  if (status === "cancelled") {
+  if (status === "cancelled" || status === "compacted") {
     return mono ? "-" : "○"
   }
 

@@ -2311,6 +2311,15 @@
                   "metadata": {
                     "type": "object"
                   },
+                  "experimental": {
+                    "type": "object",
+                    "properties": {
+                      "consumeContext": {
+                        "type": "boolean"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
                   "delivery": {
                     "anyOf": [
                       {
@@ -3316,6 +3325,744 @@
         },
         "description": "Retrieve the active context messages for a session (all messages after the last compaction).",
         "summary": "Get session context"
+      }
+    },
+    "/api/experimental/session/{sessionID}/transcript": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.transcript",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Session.Transcript.View"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Atomic current transcript and body-free compaction descriptors in canonical sequence order."
+      }
+    },
+    "/api/experimental/session/{sessionID}/staged-context": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.stagedContext",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Session.ContextInput.Status"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Private pending context counts, never its text."
+      },
+      "post": {
+        "tags": ["session"],
+        "operationId": "experimental.session.stageContext",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Session.ContextInput.Status"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SessionBusyError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionBusyErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Stage or replace provider-only once context for the next explicitly marked manual prompt.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Session.ContextInput.Staged"
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "delete": {
+        "tags": ["session"],
+        "operationId": "experimental.session.clearContext",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Session.ContextInput.Status"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Clear unconsumed provider context by id or all."
+      }
+    },
+    "/api/experimental/session/{sessionID}/visible-context": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "experimental.session.visibleContext",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "seq": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "message": {
+                          "$ref": "#/components/schemas/Session.Message.Info"
+                        }
+                      },
+                      "required": ["seq", "message"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SessionBusyError | ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionBusyErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ConflictErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Append ordinary visible user history while idle, without inbox admission or execution wake.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Session.ContextInput.Visible"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/experimental/session/{sessionID}/subagent/{messageID}/{toolCallID}": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.subagent",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "messageID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.Message.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "toolCallID",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/Session.Subagent.Receipt"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Exact child invocation activity and terminal receipt derived from canonical native rows."
+      }
+    },
+    "/api/experimental/session/{sessionID}/subagent/{messageID}/{toolCallID}/interaction": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "experimental.session.subagentReply",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "messageID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.Message.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "toolCallID",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Respond only to a pending request in the exact current foreground invocation. Always grants remain child-session local.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "promptID": {
+                    "$ref": "#/components/schemas/Session.Message.ID"
+                  },
+                  "interaction": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["permission"]
+                          },
+                          "id": {
+                            "$ref": "#/components/schemas/Permission.ID"
+                          },
+                          "request": {
+                            "$ref": "#/components/schemas/Permission.Request"
+                          },
+                          "decision": {
+                            "type": "string",
+                            "enum": ["once", "always", "reject"]
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["kind", "id", "request", "decision"],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["form"]
+                          },
+                          "id": {
+                            "$ref": "#/components/schemas/Form.ID"
+                          },
+                          "request": {
+                            "$ref": "#/components/schemas/Form.Info"
+                          },
+                          "answer": {
+                            "$ref": "#/components/schemas/Form.Answer"
+                          }
+                        },
+                        "required": ["kind", "id", "request", "answer"],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["dismiss"]
+                          },
+                          "id": {
+                            "$ref": "#/components/schemas/Form.ID"
+                          },
+                          "request": {
+                            "$ref": "#/components/schemas/Form.Info"
+                          }
+                        },
+                        "required": ["kind", "id", "request"],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "required": ["promptID", "interaction"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/experimental/session/{sessionID}/transcript/{messageID}": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.transcriptRegion",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "messageID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.Message.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Session.Transcript.Body"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError | MessageNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/MessageNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Complete canonical rows through one completed compaction, bounded by its predecessor; reverted regions are unavailable."
       }
     },
     "/api/session/{sessionID}/diff": {
@@ -10617,6 +11364,10 @@
                     "session.inbox.enqueued",
                     "session.inbox.cancelled",
                     "session.inbox.delivery.changed",
+                    "session.context.cleared",
+                    "session.context.consumed",
+                    "session.context.status",
+                    "session.context.visible",
                     "session.execution.started",
                     "session.execution.succeeded",
                     "session.execution.failed",
@@ -10640,10 +11391,12 @@
                     "session.tool.input.delta",
                     "session.tool.input.ended",
                     "session.tool.called",
+                    "session.tool.subagent.bound",
                     "session.tool.progress",
                     "session.tool.success",
                     "session.tool.failed",
                     "session.retry.scheduled",
+                    "session.retry.changed",
                     "session.compaction.started",
                     "session.compaction.delta",
                     "session.compaction.ended",
@@ -10726,6 +11479,10 @@
                           "session.inbox.enqueued",
                           "session.inbox.cancelled",
                           "session.inbox.delivery.changed",
+                          "session.context.cleared",
+                          "session.context.consumed",
+                          "session.context.status",
+                          "session.context.visible",
                           "session.execution.started",
                           "session.execution.succeeded",
                           "session.execution.failed",
@@ -10749,10 +11506,12 @@
                           "session.tool.input.delta",
                           "session.tool.input.ended",
                           "session.tool.called",
+                          "session.tool.subagent.bound",
                           "session.tool.progress",
                           "session.tool.success",
                           "session.tool.failed",
                           "session.retry.scheduled",
+                          "session.retry.changed",
                           "session.compaction.started",
                           "session.compaction.delta",
                           "session.compaction.ended",
@@ -16887,6 +17646,17 @@
         "required": ["template"],
         "additionalProperties": false
       },
+      "Config.Compaction.KeepEncoded": {
+        "type": "object",
+        "properties": {
+          "tokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "additionalProperties": false
+      },
       "Config.Compaction.Percent": {
         "type": "string",
         "pattern": "^([1-9]\\d?(\\.\\d+)?)%$"
@@ -17207,16 +17977,19 @@
               "auto": {
                 "type": "boolean"
               },
+              "auto_continue": {
+                "type": "boolean"
+              },
               "keep": {
-                "type": "object",
-                "properties": {
-                  "tokens": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 9007199254740991
+                "anyOf": [
+                  {
+                    "type": "boolean",
+                    "enum": [false]
+                  },
+                  {
+                    "$ref": "#/components/schemas/Config.Compaction.KeepEncoded"
                   }
-                },
-                "additionalProperties": false
+                ]
               },
               "buffer": {
                 "anyOf": [
@@ -17313,6 +18086,15 @@
           "experimental": {
             "type": "object",
             "properties": {
+              "avalonia": {
+                "type": "object",
+                "properties": {
+                  "native_api_access": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              },
               "portable_shell_scanner": {
                 "type": "boolean"
               },
@@ -20957,6 +21739,15 @@
           },
           "effect": {
             "$ref": "#/components/schemas/Permission.Effect"
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "inherit": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "required": ["action", "resource", "effect"],
@@ -22821,6 +23612,65 @@
         "required": ["_tag", "message"],
         "additionalProperties": false
       },
+      "Session.ContextInput.Staged": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": ["id", "text"],
+        "additionalProperties": false
+      },
+      "Session.ContextInput.Status": {
+        "type": "object",
+        "properties": {
+          "through": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "byteCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "estimatedTokenCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["through", "count", "byteCount", "estimatedTokenCount"],
+        "additionalProperties": false
+      },
+      "Session.ContextInput.Visible": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "text": {
+            "type": "string"
+          },
+          "metadata": {
+            "type": "object"
+          }
+        },
+        "required": ["id", "text"],
+        "additionalProperties": false
+      },
       "Session.ForkBoundary": {
         "anyOf": [
           {
@@ -23072,6 +23922,15 @@
           },
           "metadata": {
             "type": "object"
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "consumeContext": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "required": ["text"],
@@ -23288,6 +24147,18 @@
           },
           "retry": {
             "$ref": "#/components/schemas/Session.Message.Assistant.Retry"
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "retryHistory": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Session.Message.RetryHistory"
+                }
+              }
+            },
+            "additionalProperties": false
           }
         },
         "required": ["id", "time", "type", "agent", "model", "content"],
@@ -23589,6 +24460,10 @@
             "type": "string",
             "enum": ["succeeded", "failed", "interrupted"]
           },
+          "reason": {
+            "type": "string",
+            "enum": ["compaction"]
+          },
           "error": {
             "$ref": "#/components/schemas/Session.StructuredError"
           }
@@ -23727,6 +24602,50 @@
       },
       "Session.Message.Native": {
         "type": "object"
+      },
+      "Session.Message.RetryHistory": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "contentIndex": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "attempt": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0
+          },
+          "budget": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0
+          },
+          "scheduled": {
+            "type": "number"
+          },
+          "at": {
+            "type": "number"
+          },
+          "error": {
+            "$ref": "#/components/schemas/Session.StructuredError"
+          },
+          "started": {
+            "type": "number"
+          },
+          "nextMessageID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "disposition": {
+            "type": "string",
+            "enum": ["completed", "failed", "exhausted", "stopped", "interrupted"]
+          }
+        },
+        "required": ["id", "contentIndex", "attempt", "budget", "scheduled", "at", "error"],
+        "additionalProperties": false
       },
       "Session.Message.Shell": {
         "type": "object",
@@ -24100,6 +25019,299 @@
           }
         },
         "required": ["type", "message"],
+        "additionalProperties": false
+      },
+      "Session.Subagent.Origin": {
+        "type": "object",
+        "properties": {
+          "parentSessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "parentMessageID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "toolCallID": {
+            "type": "string"
+          },
+          "childSessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "promptID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "agent": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "resumed": {
+            "type": "boolean"
+          },
+          "background": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "parentSessionID",
+          "parentMessageID",
+          "toolCallID",
+          "childSessionID",
+          "promptID",
+          "agent",
+          "description",
+          "resumed",
+          "background"
+        ],
+        "additionalProperties": false
+      },
+      "Session.Subagent.Receipt": {
+        "type": "object",
+        "properties": {
+          "origin": {
+            "$ref": "#/components/schemas/Session.Subagent.Origin"
+          },
+          "through": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "routing": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "running", "completed", "compacted", "error", "interrupted", "superseded"]
+          },
+          "started": {
+            "type": "number"
+          },
+          "completed": {
+            "type": "number"
+          },
+          "output": {
+            "type": "string"
+          },
+          "messageCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "partCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "toolCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "messageID": {
+                  "$ref": "#/components/schemas/Session.Message.ID"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": ["messageID", "id", "name", "status"],
+              "additionalProperties": false
+            }
+          },
+          "retry": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "origin",
+          "through",
+          "current",
+          "routing",
+          "status",
+          "messageCount",
+          "partCount",
+          "toolCount",
+          "tools"
+        ],
+        "additionalProperties": false
+      },
+      "Session.Transcript.Body": {
+        "type": "object",
+        "properties": {
+          "through": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "region": {
+            "$ref": "#/components/schemas/Session.Transcript.Region"
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "seq": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "message": {
+                  "$ref": "#/components/schemas/Session.Message.Info"
+                }
+              },
+              "required": ["seq", "message"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["through", "region", "entries"],
+        "additionalProperties": false
+      },
+      "Session.Transcript.Region": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "created": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "startID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "startCreated": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "summaryPreview": {
+            "type": "string"
+          },
+          "precedingID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          }
+        },
+        "required": ["id", "seq", "created", "startID", "startCreated", "count", "summaryPreview"],
+        "additionalProperties": false
+      },
+      "Session.Transcript.View": {
+        "type": "object",
+        "properties": {
+          "through": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "session": {
+            "$ref": "#/components/schemas/Session.Info"
+          },
+          "inbox": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "seq": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "item": {
+                  "$ref": "#/components/schemas/Session.Inbox.Info"
+                }
+              },
+              "required": ["seq", "item"],
+              "additionalProperties": false
+            }
+          },
+          "regions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Session.Transcript.Region"
+            }
+          },
+          "current": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "seq": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "message": {
+                  "$ref": "#/components/schemas/Session.Message.Info"
+                }
+              },
+              "required": ["seq", "message"],
+              "additionalProperties": false
+            }
+          },
+          "todos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "content": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": ["content", "status"],
+              "additionalProperties": false
+            }
+          },
+          "stagedContext": {
+            "$ref": "#/components/schemas/Session.ContextInput.Status"
+          }
+        },
+        "required": ["through", "session", "inbox", "regions", "current", "todos", "stagedContext"],
         "additionalProperties": false
       },
       "SessionActive": {

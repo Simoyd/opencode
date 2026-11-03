@@ -675,7 +675,7 @@ export type ExperimentalSessionSubagentOutput = {
   readonly through: number
   readonly current: boolean
   readonly routing: boolean
-  readonly status: "pending" | "running" | "completed" | "error" | "interrupted" | "superseded"
+  readonly status: "pending" | "running" | "completed" | "compacted" | "error" | "interrupted" | "superseded"
   readonly started?: number | undefined
   readonly completed?: number | undefined
   readonly output?: string | undefined
@@ -958,6 +958,7 @@ export type ExperimentalSessionLogOutput =
             readonly sessionID: Session.ID
             readonly inboxID: SessionMessage.ID
             readonly item: SessionInbox.Item
+            readonly explicit?: boolean | undefined
           }
         }
       | {
@@ -1048,7 +1049,7 @@ export type ExperimentalSessionLogOutput =
           readonly location?:
             | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
             | undefined
-          readonly data: { readonly sessionID: Session.ID }
+          readonly data: { readonly sessionID: Session.ID; readonly reason?: "compaction" | undefined }
         }
       | {
           readonly id: Event.ID
@@ -1552,6 +1553,7 @@ export type ExperimentalSessionLogOutput =
             readonly model?: Model.Ref | undefined
             readonly native?: SessionMessage.Native | undefined
             readonly text: string
+            readonly pause?: boolean | undefined
             readonly cost?: Money.USD | undefined
             readonly tokens?:
               | {

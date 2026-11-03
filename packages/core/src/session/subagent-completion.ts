@@ -7,6 +7,9 @@ import { SessionMessage } from "./message.js"
 
 export const NO_TEXT = "Subagent completed without a text response."
 
+export const compactedText = (sessionID: string, summary: string) =>
+  `<subagent sessionID="${sessionID}" state="compacted">\nTask unfinished: the subagent stopped after compaction.\n\n${summary}\n</subagent>`
+
 export function text(message: SessionMessage.Info | undefined) {
   if (message?.type !== "assistant") return NO_TEXT
   return (
@@ -19,9 +22,9 @@ export function text(message: SessionMessage.Info | undefined) {
 }
 
 export const deliver = Effect.fnUntraced(function* (
-  sessions: Pick<Session.Interface, "synthetic" | "subagent">,
+  sessions: Pick<Session.Interface, "synthetic" | "subagent" | "compacted">,
   jobs: Pick<Job.Interface, "completeBackground">,
-  input: Pick<Job.Info, "status" | "output" | "error" | "notificationID"> & {
+  input: Pick<Job.Info, "status" | "taskStatus" | "output" | "error" | "notificationID"> & {
     recovery: Extract<Job.Recovery, { kind: "subagent" }>
     resume?: boolean
   },
@@ -30,11 +33,14 @@ export const deliver = Effect.fnUntraced(function* (
   const recovery = input.recovery
   const origin = recovery.experimental?.subagent
   const receipt = origin ? yield* sessions.subagent(origin.parentSessionID, origin.parentMessageID, origin.toolCallID) : undefined
+  const compacted = origin ? receipt?.status === "compacted" ? receipt.output : undefined
+    : input.status !== "completed" ? undefined
+      : input.taskStatus === "compacted" ? input.output : yield* sessions.compacted(recovery.childSessionID)
   // Joined jobs may span several admitted follow-ups. Their cached output is not a per-invocation result.
-  const status = origin ? receipt?.status === "completed" ? "completed"
+  const status = compacted !== undefined ? "compacted" : origin ? receipt?.status === "completed" ? "completed"
     : receipt?.status === "interrupted" || receipt?.status === "superseded" ? "cancelled" : "error" : input.status
   const text =
-    status === "completed"
+    status === "compacted" ? `Task unfinished: the subagent stopped after compaction.\n\n${compacted}` : status === "completed"
       ? ((origin ? receipt?.output : input.output) ?? NO_TEXT)
       : status === "error"
         ? (input.error ?? "Subagent failed")

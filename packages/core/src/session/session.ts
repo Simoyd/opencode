@@ -38,6 +38,8 @@ import { SessionMessageTable } from "./sql.js"
 type PromptRequest = SessionPrompt.Input & {
   id?: SessionMessage.ID
   resume?: boolean
+  /** Internal producer provenance. Automated user-shaped prompts must not rearm a compaction pause. */
+  origin?: "automation"
 }
 
 /**
@@ -222,6 +224,7 @@ export const make = Effect.fn("Session.make")(function* () {
               id: messageID,
               sessionID: session.id,
               item,
+              explicit: input.origin !== "automation",
             })
           }).pipe(
             instances.provide(session),

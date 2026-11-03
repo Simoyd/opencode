@@ -13,6 +13,7 @@ import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
 import { toSessionError } from "./to-session-error.js"
 import { SessionInbox } from "./inbox.js"
+import { SessionContinuation } from "./continuation.js"
 
 export interface Interface {
   /** Snapshots active execution owned by this process. */
@@ -59,6 +60,11 @@ export const layer = Layer.effect(
     const bus = yield* Bus.Service
     const jobs = yield* Job.Service
     const db = (yield* Database.Service).db
+    const eligible = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+      if (!(yield* SessionContinuation.paused(db, sessionID))) return true
+      const next = yield* SessionInbox.nextPromotable(db, sessionID, "input")
+      return next?.type === "compaction" || next?.type === "move"
+    })
     const reportLifecycle = <A>(sessionID: SessionSchema.ID, effect: Effect.Effect<A>) =>
       effect.pipe(
         Effect.tapCause((cause) =>
@@ -88,6 +94,7 @@ export const layer = Layer.effect(
       promotable: SessionInbox.Promotable = "input",
       stepped = false,
     ): Effect.fn.Return<void, SessionRunner.RunError> {
+      if (!(yield* eligible(sessionID))) return
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
       const result = yield* SessionRunner.Service.use((runner) =>
@@ -120,7 +127,9 @@ export const layer = Layer.effect(
           Effect.gen(function* () {
             const outcome = terminal(exit, reason)
             if (outcome.type === "succeeded") {
-              yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID }, releaseOnCommit(sessionID))
+              const paused = yield* SessionContinuation.paused(db, sessionID)
+              yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID,
+                ...(paused ? { reason: "compaction" as const } : {}) }, releaseOnCommit(sessionID))
               return
             }
             if (outcome.type === "interrupted") {
@@ -162,12 +171,12 @@ export const layer = Layer.effect(
           // promotable here or was fully delivered and needs no resumption.
           const next = yield* SessionInbox.nextPromotable(db, sessionID, "input")
           if (next === undefined) return interrupted
-          if (next.delivery === "steer" || next.type === "compaction" || next.type === "move")
+          if ((next.delivery === "steer" || next.type === "compaction" || next.type === "move") && (yield* eligible(sessionID)))
             yield* coordinator.wake(sessionID, "steer")
           return interrupted
         }),
-      resume: coordinator.run,
-      wake: coordinator.wake,
+      resume: (sessionID) => eligible(sessionID).pipe(Effect.flatMap((ready) => ready ? coordinator.run(sessionID) : coordinator.awaitIdle(sessionID))),
+      wake: (sessionID) => eligible(sessionID).pipe(Effect.flatMap((ready) => ready ? coordinator.wake(sessionID) : Effect.void)),
       awaitIdle: coordinator.awaitIdle,
     })
   }),

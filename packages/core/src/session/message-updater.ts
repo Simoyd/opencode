@@ -62,7 +62,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
     )
   })
 
-  const idle = (outcome: SessionMessage.Idle["outcome"], error?: SessionMessage.Idle["error"]) =>
+  const idle = (outcome: SessionMessage.Idle["outcome"], error?: SessionMessage.Idle["error"], reason?: SessionMessage.Idle["reason"]) =>
     clearCurrentRetry.pipe(
       Effect.andThen(
         adapter.appendMessage(
@@ -70,6 +70,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
             id: SessionMessage.ID.fromEvent(event.id),
             type: "idle",
             outcome,
+            reason,
             error,
             metadata: event.metadata,
             time: { created },
@@ -149,7 +150,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
         id: event.data.id, type: "user", text: event.data.text, metadata: event.data.metadata, time: { created },
       })),
       "session.execution.started": () => Effect.void,
-      "session.execution.succeeded": () => idle("succeeded"),
+      "session.execution.succeeded": (event) => idle("succeeded", undefined, event.data.reason),
       "session.execution.failed": (event) => idle("failed", event.data.error),
       // Shutdown keeps the execution claim and the resumed drain continues the turn.
       "session.execution.interrupted": (event) =>

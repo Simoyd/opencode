@@ -267,6 +267,7 @@ const layer = Layer.effect(
       const id = SessionMessage.ID.make(`msg_${row.id}_${run}`)
       yield* sessions.prompt({
         sessionID,
+        origin: "automation",
         id,
         text,
         delivery: "steer",

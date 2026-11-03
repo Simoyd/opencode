@@ -27,6 +27,7 @@ import type { SessionSchema } from "./schema.js"
 import { SessionHistory } from "./history.js"
 import { ProjectTable } from "../project/sql.js"
 import { SessionContextInput } from "./context-input.js"
+import { SessionContinuation } from "./continuation.js"
 
 type DatabaseService = Database.Interface["db"]
 type MessageEvent = Exclude<
@@ -767,6 +768,8 @@ const layer = Layer.effectDiscard(
     )
     yield* bus.project(SessionEvent.InboxEnqueued, (event) =>
       Effect.gen(function* () {
+        if (event.data.explicit && event.data.item.type === "user")
+          yield* SessionContinuation.update(db, event.data.sessionID, (state) => ({ ...state, input: event.durable.seq }))
         yield* SessionInbox.projectAdmitted(db, {
           enqueuedSeq: event.durable.seq,
           id: event.data.inboxID,
@@ -869,11 +872,16 @@ const layer = Layer.effectDiscard(
     yield* bus.project(SessionEvent.Reasoning.Ended, (event) => run(db, event))
     yield* bus.project(SessionEvent.RetryScheduled, (event) => run(db, event))
     yield* bus.project(SessionEvent.RetryChanged, (event) => run(db, event))
-    yield* bus.project(SessionEvent.Compaction.Started, (event) => run(db, event))
+    yield* bus.project(SessionEvent.Compaction.Started, (event) => Effect.gen(function* () {
+      yield* run(db, event)
+      yield* SessionContinuation.update(db, event.data.sessionID, (state) => ({ ...state, started: event.durable.seq }))
+    }))
     yield* bus.project(SessionEvent.Compaction.Ended, (event) =>
       Effect.gen(function* () {
         yield* run(db, event)
         yield* InstructionState.advanceEpoch(db, event.data.sessionID, event.durable.seq)
+        if (event.data.pause)
+          yield* SessionContinuation.update(db, event.data.sessionID, (state) => ({ ...state, paused: state.started ?? event.durable.seq }))
       }),
     )
     yield* bus.project(SessionEvent.Compaction.Failed, (event) => run(db, event))

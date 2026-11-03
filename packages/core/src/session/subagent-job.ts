@@ -55,8 +55,12 @@ const make: Effect.Effect<Interface, never, Session.Service | Job.Service | Scop
             if (recovery.experimental) {
               const origin = recovery.experimental.subagent
               const receipt = yield* sessions.subagent(origin.parentSessionID, origin.parentMessageID, origin.toolCallID)
+              if (receipt?.status === "compacted" && receipt.output !== undefined)
+                return { output: receipt.output, taskStatus: "compacted" as const }
               return receipt?.output ?? SubagentCompletion.NO_TEXT
             }
+            const compacted = yield* sessions.compacted(recovery.childSessionID)
+            if (compacted !== undefined) return { output: compacted, taskStatus: "compacted" as const }
             const messages = yield* sessions.messages({ sessionID: recovery.childSessionID, order: "desc", limit: 20 })
             const assistant = messages.find(
               (message) =>

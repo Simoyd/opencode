@@ -185,8 +185,8 @@ function childSessionID(metadata: Record<string, unknown> | undefined) {
   const sessionID = text(metadata?.sessionID)
   if (!sessionID || !sessionID.startsWith("ses")) return undefined
   const status = metadata?.status
-  if (status !== "running" && status !== "completed") return undefined
-  return { sessionID, running: status === "running" }
+  if (status !== "running" && status !== "completed" && status !== "compacted") return undefined
+  return { sessionID, running: status === "running", status }
 }
 
 function tab(child: ChildState): FooterSubagentTab {
@@ -341,6 +341,8 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
   }
 
   const rebuild = (child: ChildState, messages: SessionMessageInfo[]) => {
+    const terminal = messages.findLast((message) => message.type === "idle" || message.type === "assistant")
+    if (terminal?.type === "idle" && terminal.reason === "compaction") child.status = "compacted"
     child.frames = []
     child.fragments.clear()
     child.finishedTools.clear()
@@ -926,7 +928,7 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
     ) {
       child.status =
         event.type === "session.execution.succeeded"
-          ? "completed"
+          ? event.data.reason === "compaction" ? "compacted" : "completed"
           : event.type === "session.execution.interrupted"
             ? "cancelled"
             : "error"
@@ -946,7 +948,7 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
     if (tool.state.status === "completed" && found.running) child.background = true
     if (child.status === "running") {
       const running = found.running && (!active || found.sessionID in active)
-      child.status = running ? "running" : "completed"
+      child.status = running ? "running" : found.status === "compacted" ? "compacted" : "completed"
     }
     touch(child, tool.time.completed ?? tool.time.created)
   }
@@ -994,7 +996,7 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
         child.status = "running"
       }
       if (event.type === "session.tool.success" && !found.running && child.status === "running")
-        child.status = "completed"
+        child.status = found.status === "compacted" ? "compacted" : "completed"
       touch(child, event.created)
       input.emit()
       if (!child.blockersHydrated) void hydrateBlockers(sdk, child, blockerEpoch, signal)

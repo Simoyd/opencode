@@ -15,6 +15,7 @@ export const JobTable = sqliteTable(
     title: text(),
     status: text().$type<Job.Status>().notNull(),
     output: text(),
+    task_status: text().$type<Job.Info["taskStatus"]>(),
     error: text(),
     recovery: text({ mode: "json" }).$type<Job.Recovery>().notNull(),
     ...Timestamps,
