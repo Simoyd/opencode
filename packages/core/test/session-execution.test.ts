@@ -176,6 +176,9 @@ describe("SessionExecution lifecycle", () => {
     const interrupted = Effect.runSyncExit(Effect.interrupt)
     expect(SessionExecution.terminal(interrupted)).toEqual({ type: "interrupted", reason: "shutdown" })
     expect(SessionExecution.terminal(interrupted, "user")).toEqual({ type: "interrupted", reason: "user" })
+    const declined = Exit.failCause(Cause.annotate(Cause.interrupt(), Context.make(SessionRunner.InterruptionReason, "user")))
+    expect(SessionExecution.terminal(declined)).toEqual({ type: "interrupted", reason: "user" })
+    expect(SessionExecution.terminal(declined, "shutdown")).toEqual({ type: "interrupted", reason: "shutdown" })
   })
 
   it.effect("the sweep only lists claimed top-level Sessions", () =>

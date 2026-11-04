@@ -20,6 +20,9 @@ export type RunError =
 
 export type Continuation = { readonly step: number }
 
+/** A tool interaction can stop its own runner without an external interrupt request. */
+export class InterruptionReason extends Context.Service<InterruptionReason, "user">()("SessionRunner.InterruptionReason") {}
+
 export type DrainResult = Data.TaggedEnum<{
   Complete: { readonly reason?: "compaction" }
   Moved: { readonly continuation?: Continuation; readonly stepped?: true }

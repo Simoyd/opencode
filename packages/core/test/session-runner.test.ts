@@ -5409,6 +5409,8 @@ describe("SessionRunnerLLM", () => {
 
     expect(exit._tag).toBe("Failure")
     if (exit._tag === "Failure") expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+    if (exit._tag === "Failure")
+      expect(Context.getOrUndefined(Cause.annotations(exit.cause), SessionRunner.InterruptionReason)).toBe("user")
     expect(s.requests).toHaveLength(1)
     expect(yield* s.context).toMatchObject([
       Expected.user("Call declined"),
