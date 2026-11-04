@@ -258,7 +258,20 @@ export const layer = (options?: Options) =>
           const suspended = new Set(
             [...(yield* store.listSuspended()), ...children].filter((sessionID) => !active.has(sessionID)),
           )
-          yield* store.releaseChildClaims(children)
+          // Foreground children have no recoverable Job. Release their claims with a durable
+          // aborted outcome, otherwise invocation receipts infer "running" forever from missing idle.
+          // Locally active children belong to this process and must not be settled by a sweep.
+          yield* Effect.forEach(yield* store.listUnrecoverableChildClaims([...children, ...active]), (sessionID) =>
+            Effect.gen(function* () {
+              if (yield* SessionContinuation.paused(db, sessionID)) {
+                yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID, reason: "compaction" },
+                  { commit: () => store.release(sessionID) })
+                return
+              }
+              yield* bus.publish(SessionEvent.Execution.Failed, {
+                sessionID, error: { type: "aborted", message: "Execution was interrupted by server restart and cannot be resumed automatically." },
+              }, { commit: () => store.release(sessionID) })
+            }), { discard: true })
           yield* Effect.forEach(
             // Admit shell outcomes before a recovered child can start its first model request.
             pending.toSorted((a, b) => Number(a.recovery.kind === "subagent") - Number(b.recovery.kind === "subagent")),

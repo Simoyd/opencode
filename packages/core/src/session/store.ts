@@ -84,10 +84,10 @@ export interface Interface {
   /** Releases the claim and resets resume accounting. Terminal events call this on commit. */
   readonly release: (sessionID: Session.ID) => Effect.Effect<void>
   /**
-   * Clears orphaned child claims except children owned by recoverable
-   * background subagent jobs.
+   * Lists child claims not owned by recoverable background jobs or local executions.
+   * Recovery records their terminal facts and releases them atomically.
    */
-  readonly releaseChildClaims: (recoverable: ReadonlyArray<Session.ID>) => Effect.Effect<void>
+  readonly listUnrecoverableChildClaims: (recoverable: ReadonlyArray<Session.ID>) => Effect.Effect<ReadonlyArray<Session.ID>>
   /**
    * Durably counts one more resume of an orphaned claim, returning the new
    * total — or undefined when the Session no longer exists.
@@ -243,19 +243,12 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
       }),
-      releaseChildClaims: Effect.fn("SessionStore.releaseChildClaims")((recoverable) =>
-        db
-          .update(SessionTable)
-          .set({ time_suspended: null, resume_attempts: 0, time_updated: sql`${SessionTable.time_updated}` })
-          .where(
-            and(
-              isNotNull(SessionTable.time_suspended),
-              isNotNull(SessionTable.parent_id),
-              recoverable.length > 0 ? notInArray(SessionTable.id, Array.from(recoverable)) : undefined,
-            ),
-          )
-          .run()
-          .pipe(Effect.orDie, Effect.asVoid),
+      listUnrecoverableChildClaims: Effect.fn("SessionStore.listUnrecoverableChildClaims")((recoverable) =>
+        db.select({ id: SessionTable.id }).from(SessionTable).where(and(
+          isNotNull(SessionTable.time_suspended),
+          isNotNull(SessionTable.parent_id),
+          recoverable.length > 0 ? notInArray(SessionTable.id, Array.from(recoverable)) : undefined,
+        )).all().pipe(Effect.orDie, Effect.map((rows) => rows.map((row) => row.id))),
       ),
       countResume: Effect.fn("SessionStore.countResume")(function* (sessionID) {
         const row = yield* db

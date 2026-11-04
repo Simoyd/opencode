@@ -195,9 +195,10 @@ describe("SessionExecution lifecycle", () => {
 
       expect(yield* store.listSuspended()).toEqual([parent])
 
-      // The sweep clears orphaned child claims outright; parents keep theirs.
-      yield* store.releaseChildClaims([])
-      expect(yield* claims(database)).toEqual({ [parent]: true, [child]: false, [idle]: false })
+      // Recovery settles only unowned children without a recoverable background Job.
+      expect(yield* store.listUnrecoverableChildClaims([])).toEqual([child])
+      expect(yield* store.listUnrecoverableChildClaims([child])).toEqual([])
+      expect(yield* claims(database)).toEqual({ [parent]: true, [child]: true, [idle]: false })
     }),
   )
 
@@ -505,6 +506,47 @@ describe("SessionExecution lifecycle", () => {
 })
 
 describe("SessionRestart background recovery", () => {
+  it.effect("settles abandoned foreground claims once, preserving checkpoints and locally active children", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const bus = yield* Bus.Service
+      const parent = Session.ID.create()
+      const abandoned = Session.ID.create()
+      const checkpointed = Session.ID.create()
+      const active = Session.ID.create()
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [abandoned, checkpointed], { parent_id: parent, time_suspended: 1 })
+      yield* seedSessions(database, [active], { parent_id: parent })
+      yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: checkpointed, reason: "manual" })
+      yield* bus.publish(SessionEvent.Compaction.Ended, { sessionID: checkpointed, reason: "manual", text: "Unfinished checkpoint", pause: true })
+      const started = yield* Deferred.make<void>()
+      const drained: Session.ID[] = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, ({ sessionID }) => Effect.gen(function* () {
+        drained.push(sessionID)
+        yield* Deferred.succeed(started, undefined)
+        yield* Effect.never
+      }))
+      const execution = Context.get(context, SessionExecution.Service)
+      const restart = Context.get(context, SessionRestart.Service)
+      yield* execution.resume(active).pipe(Effect.forkScoped)
+      yield* Deferred.await(started)
+      for (const _ of [0, 1]) {
+        yield* restart.resumeSuspendedSessions
+        expect(drained).toEqual([active])
+        expect(yield* claims(database)).toEqual({ [parent]: false, [abandoned]: false, [checkpointed]: false, [active]: true })
+        expect((yield* store.messages({ sessionID: abandoned })).filter((message) => message.type === "idle"))
+          .toMatchObject([{ outcome: "failed", error: { type: "aborted" } }])
+        expect((yield* store.messages({ sessionID: checkpointed })).filter((message) => message.type === "idle"))
+          .toMatchObject([{ outcome: "succeeded", reason: "compaction" }])
+        expect(yield* SessionContinuation.paused(database.db, checkpointed)).toBe(true)
+        expect((yield* store.messages({ sessionID: active })).filter((message) => message.type === "idle")).toEqual([])
+      }
+    }),
+  )
+
   it.effect("keeps shell owners idle until a user prompt delivers recovered notices exactly once", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -551,8 +593,9 @@ describe("SessionRestart background recovery", () => {
       expect(yield* SessionInbox.list(database.db, parent)).toHaveLength(1)
       expect(yield* SessionInbox.list(database.db, child)).toHaveLength(1)
 
-      yield* seedInbox(database, parent, ["steer"])
-      yield* seedInbox(database, child, ["steer"])
+      const admission = yield* SessionInbox.Service
+      for (const sessionID of [parent, child]) yield* admission.admit({ sessionID, id: SessionMessage.ID.create(), explicit: true,
+        item: { type: "user", delivery: "steer", payload: { text: "queued prompt" } } })
       yield* execution.wake(parent)
       yield* execution.wake(child)
       yield* Effect.forEach([parent, child], execution.awaitIdle, { discard: true })
