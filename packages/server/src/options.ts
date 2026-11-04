@@ -20,6 +20,8 @@ export const ServerOptions = Schema.Struct({
     Schema.Struct({
       /** Experimental: may change without compatibility guarantees. Built-in plugins remain enabled. */
       externalPlugins: Schema.optional(Schema.Boolean),
+      /** Experimental: the caller holds exclusive database lifetime ownership; reuse native restart recovery. */
+      restartContinuity: Schema.optional(Schema.Boolean),
     }),
   ),
   database: Schema.optional(Database.Options),

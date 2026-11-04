@@ -122,7 +122,12 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           password,
           pty: { handoff },
           simulation: truthy(process.env.OPENCODE_SIMULATE),
-          experimental: { externalPlugins: !truthy(process.env.OPENCODE_PURE) },
+          experimental: {
+            externalPlugins: !truthy(process.env.OPENCODE_PURE),
+            // PrivateProfile.acquire holds the exclusive lifetime lock before application boot.
+            // Borrowers returned above; an unowned ordinary serve still cannot recover shared data.
+            restartContinuity: profile !== undefined,
+          },
           database: {
             path: databasePath(global.data),
           },
