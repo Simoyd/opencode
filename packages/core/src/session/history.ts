@@ -608,7 +608,14 @@ export const background = Effect.fn("SessionHistory.background")(function* (
     const delivered = yield* db.select({ origin: sql<unknown>`json_extract(${SessionMessageTable.data}, '$.metadata.experimental.subagent')` })
       .from(SessionMessageTable).innerJoin(SessionTable, eq(SessionMessageTable.session_id, SessionTable.id))
       .where(and(eq(SessionTable.parent_id, sessionID), eq(SessionMessageTable.type, "user"),
-        sql`not exists (select 1 from session_message newer where newer.session_id = ${SessionMessageTable.session_id} and newer.type = 'user' and newer.seq > ${SessionMessageTable.seq})`,
+        sql`not exists (select 1 from session_message boundary
+          where boundary.session_id = ${SessionTable.id} and boundary.id = json_extract(${SessionTable.revert}, '$.messageID')
+          and boundary.seq <= ${SessionMessageTable.seq})`,
+        sql`not exists (select 1 from session_message newer
+          where newer.session_id = ${SessionMessageTable.session_id} and newer.type = 'user' and newer.seq > ${SessionMessageTable.seq}
+          and not exists (select 1 from session_message boundary
+            where boundary.session_id = ${SessionTable.id} and boundary.id = json_extract(${SessionTable.revert}, '$.messageID')
+            and boundary.seq <= newer.seq))`,
       )).all().pipe(Effect.orDie)
     const pending = yield* db.select({ origin: sql<unknown>`json_extract(${SessionInboxTable.payload}, '$.metadata.experimental.subagent')` })
       .from(SessionInboxTable).innerJoin(SessionTable, eq(SessionInboxTable.session_id, SessionTable.id))

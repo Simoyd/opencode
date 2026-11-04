@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Database } from "@opencode/core/database/database"
+import { Bus } from "@opencode/core/bus"
 import jobMigration from "@opencode/core/database/migration/20261030054400_job"
 import continuationMigration from "@opencode/core/database/migration/20261103201547_compaction-continuation"
 import { Job } from "@opencode/core/job"
@@ -15,7 +16,7 @@ import { SessionMessage } from "@opencode/core/session/message"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { testEffect } from "./lib/effect"
 
-const it = testEffect(AppNodeBuilder.build(LayerNode.group([Job.node, Database.node, Global.node])))
+const it = testEffect(AppNodeBuilder.build(LayerNode.group([Job.node, Database.node, Global.node, Bus.node])))
 
 describe("Job", () => {
   it.effect("persists compacted task status separately from successful job execution", () =>

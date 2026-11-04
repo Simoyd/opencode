@@ -39,6 +39,7 @@ import { ShellTool } from "@opencode/core/tool/plugin/shell"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { Tool } from "@opencode/core/tool"
 import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
+import { initGit } from "./fixture/git"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
@@ -130,6 +131,7 @@ const shellPluginSupervisor = makeLocationNode({
   name: "test/shell-plugins",
   layer: Layer.effectDiscard(registerToolPlugin(ShellTool.Plugin)),
   deps: [
+    Location.node,
     Config.node,
     Environment.node,
     FileAccess.node,
@@ -205,6 +207,8 @@ const progressOverflowCommand = (bytes: number, release: string) =>
 
 const withSession = <A, E, R>(directory: string, body: (registry: Tool.Interface) => Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
+    // Keep external-directory cases external even with TMPDIR inside the development checkout.
+    yield* Effect.promise(() => initGit(directory))
     const sessions = yield* Session.Service
     const location = Location.Ref.make({ directory: AbsolutePath.make(directory) })
     yield* sessions.create({
@@ -1217,6 +1221,7 @@ describe("ShellTool", () => {
             }),
           ),
           deps: [
+            Location.node,
             Environment.node,
             FileAccess.node,
             Permission.node,
@@ -1479,6 +1484,7 @@ describe("ShellTool", () => {
                 state: "completed",
                 timeout: true,
                 truncated: false,
+                experimental: { shell: { location: { directory: tmp.path } } },
               },
             })
           }),

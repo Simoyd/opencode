@@ -15,6 +15,7 @@ import { Pty } from "../src/pty.js"
 import { Session } from "../src/session.js"
 import { SessionMessage } from "../src/session-message.js"
 import { SessionInbox } from "../src/session-inbox.js"
+import { SessionBackground } from "../src/session-background.js"
 import { FileDiff } from "../src/file-diff.js"
 import { Money } from "../src/money.js"
 import { Skill } from "../src/skill.js"
@@ -25,6 +26,17 @@ import { PersistedRevert } from "../src/session-revert.js"
 import { AbsolutePath, optional } from "../src/schema.js"
 
 describe("contract hygiene", () => {
+  test("background activity uses body-free contracts and omits absent optional job facts", () => {
+    const id = SessionMessage.ID.create()
+    expect(Schema.encodeSync(SessionBackground.Job)({ id: "job", notificationID: id, completionID: id,
+      kind: "shell", status: "running", started: 0, title: undefined, completed: undefined,
+      taskStatus: undefined, shell: undefined, origin: undefined,
+    })).toEqual({ id: "job", notificationID: id, completionID: id, kind: "shell", status: "running", started: 0 })
+    expect(Object.keys(SessionBackground.Job.fields)).not.toContain("output")
+    expect(Object.keys(SessionBackground.Job.fields)).not.toContain("error")
+    expect(Object.keys(SessionBackground.Subagent.fields)).not.toContain("output")
+  })
+
   test("restricts agent colors to six-digit hex values", () => {
     const decode = Schema.decodeUnknownSync(ConfigAgent.Color)
     expect(decode("#ff6b6b")).toBe("#ff6b6b")

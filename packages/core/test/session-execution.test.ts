@@ -626,6 +626,7 @@ describe("SessionRestart background recovery", () => {
           sessionID,
           shellID: "sh_completed",
           command: "exit 7",
+          location: { directory: AbsolutePath.make("/shell-launch") },
         },
         run: Deferred.await(complete),
       })
@@ -661,6 +662,7 @@ describe("SessionRestart background recovery", () => {
         jobID: "call-completed-shell",
         shellID: "sh_completed",
         state: "completed",
+        experimental: { shell: { location: { directory: "/shell-launch" } } },
       })
       expect(yield* restarted.pendingBackground).toEqual([])
     }),
