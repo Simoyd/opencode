@@ -16,6 +16,35 @@ import { location, tempLocationLayer } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 
+it.live("raw output preserves UTF-8 scalars across byte pages and empty tails", () =>
+  Effect.gen(function* () {
+    const shell = yield* Shell.Service
+    const info = yield* shell.create({
+      command: `"${process.execPath}" -e "process.stdout.write('x'.repeat(65535) + '😀tail')"`,
+      timeout: 0,
+    })
+    yield* shell.wait(info.id)
+    const first = yield* shell.output(info.id)
+    const second = yield* shell.output(info.id, { cursor: first.cursor })
+    expect(first.cursor).toBe(65536)
+    expect(second.cursor).toBe(second.size)
+    expect(
+      Buffer.concat([
+        Buffer.from(first.experimental!.bytes, "base64"),
+        Buffer.from(second.experimental!.bytes, "base64"),
+      ]).toString("utf8"),
+    ).toBe("x".repeat(65535) + "😀tail")
+    expect(yield* shell.output(info.id, { cursor: second.cursor })).toMatchObject({
+      output: "", experimental: { bytes: "" }, cursor: second.size, size: second.size, truncated: false,
+    })
+  }).pipe(Effect.provide(AppNodeBuilder.build(Shell.node, [
+    Location.node.replace(tempLocationLayer),
+    Global.node.replace(tempGlobalLayer),
+    Config.node.replace(Config.testLayer()),
+    Environment.node.replace(hostEnvironmentLayer),
+  ]))),
+)
+
 it.live("eviction makes progress past an already-removed shell", () =>
   Effect.gen(function* () {
     const completions = yield* Queue.unbounded<Effect.Effect<void>>()

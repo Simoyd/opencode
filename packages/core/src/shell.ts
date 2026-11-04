@@ -209,7 +209,8 @@ const layer = () =>
         const command = yield* require(id)
         const cursor = input?.cursor ?? 0
         const limit = input?.limit ?? 65536
-        if (cursor >= command.size) return { output: "", cursor: command.size, size: command.size, truncated: false }
+        if (cursor >= command.size)
+          return { output: "", experimental: { bytes: "" }, cursor: command.size, size: command.size, truncated: false }
         const start = Math.max(0, cursor)
         const length = Math.min(limit, command.size - start)
         const buffer = Buffer.alloc(length)
@@ -229,6 +230,7 @@ const layer = () =>
         )
         return {
           output: buffer.subarray(0, bytesRead).toString("utf8"),
+          experimental: { bytes: buffer.subarray(0, bytesRead).toString("base64") },
           cursor: start + bytesRead,
           size: command.size,
           truncated: false,

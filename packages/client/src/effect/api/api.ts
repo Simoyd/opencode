@@ -1220,6 +1220,7 @@ export type ExperimentalSessionLogOutput =
             readonly shell: Shell.Info
             readonly output: {
               readonly output: string
+              readonly experimental?: { readonly bytes: string } | undefined
               readonly cursor: number
               readonly size: number
               readonly truncated: boolean
@@ -2885,6 +2886,7 @@ export type ShellOutputOutput = {
   readonly location: Location.PublicRef
   readonly data: {
     readonly output: string
+    readonly experimental?: { readonly bytes: string } | undefined
     readonly cursor: number
     readonly size: number
     readonly truncated: boolean

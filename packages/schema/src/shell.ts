@@ -76,6 +76,10 @@ export interface OutputInput extends Schema.Schema.Type<typeof OutputInput> {}
 
 export const Output = Schema.Struct({
   output: Schema.String,
+  // Experimental: lossless bytes for consumers decoding across page boundaries.
+  experimental: optional(Schema.Struct({
+    bytes: Schema.String.annotate({ description: "Base64-encoded raw output bytes for this page. Decode incrementally across pages." }),
+  })),
   // Absolute cursor after this page. Equals `size` once fully caught up.
   cursor: NonNegativeInt,
   // Total bytes captured so far. A consumer has more to page while `cursor < size`.

@@ -555,7 +555,7 @@ export type SessionMessageShell = {
   command: string
   status: "running" | "exited" | "timeout" | "killed"
   exit?: number | "Infinity" | "-Infinity" | "NaN"
-  output?: { output: string; cursor: number; size: number; truncated: boolean }
+  output?: { output: string; experimental?: { bytes: string }; cursor: number; size: number; truncated: boolean }
 }
 
 export type ShellInfo = {
@@ -1477,7 +1477,7 @@ export type SessionShellEnded = {
   data: {
     sessionID: SessionID
     shell: ShellInfo
-    output: { output: string; cursor: number; size: number; truncated: boolean }
+    output: { output: string; experimental?: { bytes: string }; cursor: number; size: number; truncated: boolean }
   }
 }
 
@@ -5419,7 +5419,7 @@ export type ShellOutputInput = {
 
 export type ShellOutputOutput = {
   location: LocationPublicRef
-  data: { output: string; cursor: number; size: number; truncated: boolean }
+  data: { output: string; experimental?: { bytes: string }; cursor: number; size: number; truncated: boolean }
 }
 
 export type ShellRemoveInput = {
