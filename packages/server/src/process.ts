@@ -108,7 +108,9 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
       applicationScope,
     )
     if (lifecycle || options.experimental?.restartContinuity === true) {
-      yield* installRestartContinuity(Context.get(context, SessionRestart.Service)).pipe(
+      // Finish recovery's finite ownership preparation before admitting new requests
+      // or schedules. Native recovery itself forks resumed drains; don't await their work.
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions.pipe(
         Effect.provideService(Scope.Scope, applicationScope),
       )
     }
@@ -238,12 +240,3 @@ function unavailable(status: Status.State) {
     { status: 503, headers: { "retry-after": "1" } },
   )
 }
-
-/**
- * A managed server or an explicitly exclusive database owner uses the same native restart continuity.
- * Claims are written when execution starts (see SessionExecution), so recovery covers graceful restarts
- * and unclean deaths alike. Ordinary unowned standalone servers must never sweep another owner's claims.
- */
-const installRestartContinuity = Effect.fnUntraced(function* (restart: SessionRestart.Interface) {
-  yield* Effect.forkScoped(restart.resumeSuspendedSessions)
-})

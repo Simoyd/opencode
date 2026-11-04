@@ -42,9 +42,9 @@ export const make = Effect.fn("ServerFetch.make")(function* (options: ServerOpti
   const context = yield* Layer.build(
     createRoutes(options, () => [], boot.overrides ?? []).pipe(Layer.provide(HttpServer.layerServices)),
   )
-  // Forked so the returned handler is never delayed; resumed drains are already
-  // logged and durably recorded by the execution layer.
-  yield* Effect.forkDetach(Context.get(context, SessionRestart.Service).resumeSuspendedSessions)
+  // Preparation must precede request admission. The native sweep forks resumed
+  // drains into its host scope, so returning never waits for model/tool completion.
+  yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
   return Context.get(context, HttpRouter.HttpRouter)
     .asHttpEffect()
     .pipe(

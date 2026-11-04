@@ -51,9 +51,14 @@ export const create = Effect.fn("EmbeddedHost.create")(function* <R = never>(
     const services = yield* runtime.contextEffect
     const sdkPlugins = Context.get(services, SdkPlugins.Service)
     for (const plugin of plugins ?? []) yield* sdkPlugins.register(plugin)
-    // The sweep is a no-op when nothing is suspended. ManagedRuntime owns the
-    // fiber so recovery never delays startup but still stops with the host.
-    runtime.runFork(Context.get(services, SessionRestart.Service).resumeSuspendedSessions)
+    // Prepare native recovery before exposing execution admission. Resumed drains
+    // remain forked into the managed host scope, not awaited to completion here.
+    yield* Context.get(services, SessionRestart.Service).resumeSuspendedSessions.pipe(
+      Effect.provide(services),
+      // OpenCode.create acquires the host uninterruptibly. Pending preparation must
+      // still honor caller cancellation; onError below disposes the partial runtime.
+      Effect.interruptible,
+    )
     const handler = HttpEffect.toWebHandlerWith<never, HttpServerRequest.HttpServerRequest | Scope.Scope>(
       context(services),
     )(Context.get(services, HttpRouter.HttpRouter).asHttpEffect())
