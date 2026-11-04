@@ -655,6 +655,69 @@ export type ExperimentalSessionVisibleContextOperation<E = never> = (
   input: ExperimentalSessionVisibleContextInput,
 ) => Effect.Effect<ExperimentalSessionVisibleContextOutput, E>
 
+export type ExperimentalSessionBackgroundActivityInput = { readonly sessionID: Session.ID }
+export type ExperimentalSessionBackgroundActivityOutput = {
+  readonly sessionID: Session.ID
+  readonly jobs: ReadonlyArray<{
+    readonly id: string
+    readonly notificationID: SessionMessage.ID
+    readonly completionID: SessionMessage.ID
+    readonly kind: "shell" | "subagent" | "image"
+    readonly title?: string | undefined
+    readonly status: "running" | "completed" | "error" | "cancelled"
+    readonly taskStatus?: "compacted" | undefined
+    readonly started: number
+    readonly completed?: number | undefined
+    readonly shell?: { readonly id: string; readonly location?: Location.PublicRef | undefined } | undefined
+    readonly origin?:
+      | {
+          readonly parentSessionID: Session.ID
+          readonly parentMessageID: SessionMessage.ID
+          readonly toolCallID: string
+          readonly childSessionID: Session.ID
+          readonly promptID: SessionMessage.ID
+          readonly agent: string
+          readonly description: string
+          readonly resumed: boolean
+          readonly background: boolean
+        }
+      | undefined
+  }>
+  readonly subagents: ReadonlyArray<{
+    readonly origin: {
+      readonly parentSessionID: Session.ID
+      readonly parentMessageID: SessionMessage.ID
+      readonly toolCallID: string
+      readonly childSessionID: Session.ID
+      readonly promptID: SessionMessage.ID
+      readonly agent: string
+      readonly description: string
+      readonly resumed: boolean
+      readonly background: boolean
+    }
+    readonly through: number
+    readonly current: boolean
+    readonly routing: boolean
+    readonly status: "pending" | "running" | "completed" | "compacted" | "error" | "interrupted" | "superseded"
+    readonly started?: number | undefined
+    readonly completed?: number | undefined
+    readonly messageCount: number
+    readonly partCount: number
+    readonly toolCount: number
+    readonly tools: ReadonlyArray<{
+      readonly messageID: SessionMessage.ID
+      readonly id: string
+      readonly name: string
+      readonly status: string
+      readonly title?: string | undefined
+    }>
+    readonly retry?: number | undefined
+  }>
+}
+export type ExperimentalSessionBackgroundActivityOperation<E = never> = (
+  input: ExperimentalSessionBackgroundActivityInput,
+) => Effect.Effect<ExperimentalSessionBackgroundActivityOutput, E>
+
 export type ExperimentalSessionSubagentInput = {
   readonly sessionID: Session.ID
   readonly messageID: SessionMessage.ID
@@ -1682,6 +1745,7 @@ export interface ExperimentalSessionApi<E = never> {
   readonly stageContext: ExperimentalSessionStageContextOperation<E>
   readonly clearContext: ExperimentalSessionClearContextOperation<E>
   readonly visibleContext: ExperimentalSessionVisibleContextOperation<E>
+  readonly backgroundActivity: ExperimentalSessionBackgroundActivityOperation<E>
   readonly subagent: ExperimentalSessionSubagentOperation<E>
   readonly subagentReply: ExperimentalSessionSubagentReplyOperation<E>
   readonly transcriptRegion: ExperimentalSessionTranscriptRegionOperation<E>
@@ -2315,6 +2379,7 @@ export type EventSubscribeInput = {
         | "provider.updated"
         | "model.updated"
         | "agent.updated"
+        | "session.background.changed"
         | "session.created"
         | "session.agent.selected"
         | "session.model.selected"

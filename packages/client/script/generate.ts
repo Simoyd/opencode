@@ -56,7 +56,7 @@ import { fileURLToPath } from "url"
 const withoutNewExperimentalAliases = (contract: ReturnType<typeof compile>) => ({
   ...contract,
   aliases: contract.aliases?.filter((alias) =>
-    !["session.transcript", "session.transcriptRegion", "session.subagent", "session.subagentReply",
+    !["session.transcript", "session.transcriptRegion", "session.subagent", "session.subagentReply", "session.backgroundActivity",
       "session.stagedContext", "session.stageContext", "session.clearContext", "session.visibleContext"].includes(alias.endpoint.endpoint.identifier)),
 })
 

@@ -1,6 +1,7 @@
 export * as ShellResult from "./result.js"
 
 import type { Shell } from "@opencode/schema/shell"
+import type { Location } from "@opencode/schema/location"
 
 export type Result = {
   info: Shell.Info
@@ -49,6 +50,7 @@ export function notification(input: {
   state: "completed" | "cancelled" | "error"
   text: string
   output?: Output
+  location?: Location.PublicRef
 }) {
   return {
     text: `<shell id="${input.jobID ?? input.shellID}" state="${input.state}" command="${input.command}">\n${input.text}\n</shell>`,
@@ -57,6 +59,7 @@ export function notification(input: {
       shellID: input.shellID,
       ...(input.jobID !== undefined ? { jobID: input.jobID } : {}),
       state: input.state,
+      ...(input.location ? { experimental: { shell: { location: input.location } } } : {}),
       ...(input.output ? metadata(input.output) : {}),
     },
   }

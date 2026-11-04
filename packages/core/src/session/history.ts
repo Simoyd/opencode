@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gt, gte, inArray, lt, lte, or, sql } from "drizzle-orm"
 import { Message } from "@opencode/ai/effect"
-import { DateTime, Effect, Option, Schema } from "effect"
+import { DateTime, Effect, Option, Schema, Struct } from "effect"
 import type { Model } from "@opencode/schema/model"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
 import { Database } from "../database/database.js"
@@ -18,6 +18,7 @@ import { Bus } from "../bus.js"
 import { SessionInbox } from "./inbox.js"
 import { fromRow } from "./info.js"
 import { SessionSubagent } from "@opencode/schema/session-subagent"
+import { SessionBackground } from "@opencode/schema/session-background"
 import { JobTable } from "../job/sql.js"
 import { SessionContextInput } from "./context-input.js"
 import { SessionContinuation } from "./continuation.js"
@@ -521,6 +522,7 @@ export const subagent = Effect.fn("SessionHistory.subagent")(function* (
       if (boundary && row.seq >= boundary.seq) return undefined
     }
     const prompt = (yield* decodeMessageRows(db, prompts))[0]
+    if (prompt && prompt.type !== "user") return undefined
     const pending = yield* SessionInbox.list(db, origin.childSessionID)
     const admitted = pending.find((item) => item.id === origin.promptID && item.type === "user")
     const metadata = prompt?.metadata ?? (admitted?.type === "user" ? admitted.payload.metadata : undefined)
@@ -546,6 +548,9 @@ export const subagent = Effect.fn("SessionHistory.subagent")(function* (
     }
     const rows = yield* db.select().from(SessionMessageTable).where(and(
       eq(SessionMessageTable.session_id, origin.childSessionID), gte(SessionMessageTable.seq, prompts[0].seq),
+      child.revert && "messageID" in child.revert
+        ? sql`not exists (select 1 from session_message boundary where boundary.session_id = ${child.id} and boundary.id = ${child.revert.messageID} and boundary.seq <= ${SessionMessageTable.seq})`
+        : undefined,
     )).orderBy(asc(SessionMessageTable.seq)).all().pipe(Effect.orDie)
     const all = yield* decodeMessageRows(db, rows)
     const boundary = all.findIndex((message, index) => index > 0 && (message.type === "user" || message.type === "idle"))
@@ -561,13 +566,19 @@ export const subagent = Effect.fn("SessionHistory.subagent")(function* (
     const status = checkpointed ? "compacted" : idle ? idle.outcome === "succeeded" ? "completed" : idle.outcome === "interrupted" ? "interrupted" : "error"
       : end?.type === "user" ? "superseded" : "running"
     const background = yield* db.select({ id: JobTable.id }).from(JobTable).where(and(
-      eq(JobTable.child_session_id, origin.childSessionID), eq(JobTable.status, "running"),
+      eq(JobTable.session_id, sessionID), eq(JobTable.child_session_id, origin.childSessionID), eq(JobTable.status, "running"),
       sql`json_extract(${JobTable.recovery}, '$.experimental.subagent.promptID') = ${origin.promptID}`,
+      sql`json_extract(${JobTable.recovery}, '$.experimental.subagent.parentMessageID') = ${messageID}`,
+      sql`json_extract(${JobTable.recovery}, '$.experimental.subagent.toolCallID') = ${toolCallID}`,
     )).limit(1).get().pipe(Effect.orDie)
+    // Queued follow-ups have not replaced the delivered invocation. In particular they
+    // cannot revoke approval of its still-running child tool while it waits at a safe step.
+    const current = !all.slice(1).some((message) => message.type === "user")
     return {
       origin: background ? { ...origin, background: true } : origin, through, status,
-      current: !all.slice(1).some((message) => message.type === "user") && !pending.some((item) => item.type === "user"),
-      routing: tool.state.status === "running" && !origin.background && !background,
+      current,
+      routing: current && status === "running" && (tool.state.status === "running"
+        || tool.state.status === "completed" && (origin.background || background !== undefined)),
       started: DateTime.toEpochMillis(prompt.time.created), completed: idle ? DateTime.toEpochMillis(idle.time.created) : undefined,
       output: status === "compacted" ? yield* checkpointOutput(db, origin.childSessionID, boundary < 0 ? through : rows[boundary].seq)
         : status === "completed" ? output : undefined,
@@ -577,6 +588,65 @@ export const subagent = Effect.fn("SessionHistory.subagent")(function* (
         title: part.state.status !== "streaming" && typeof part.state.input.description === "string" ? part.state.input.description : undefined }))),
       retry: assistants.at(-1)?.retry?.attempt,
     } satisfies SessionSubagent.Receipt
+  })).pipe(Effect.orDie)
+})
+
+/** Independent of transcript/compaction windows. Existing rows remain the sole authority. */
+export const background = Effect.fn("SessionHistory.background")(function* (
+  db: DatabaseService, sessionID: SessionSchema.ID,
+): Effect.fn.Return<SessionBackground.View> {
+  return yield* db.transaction(() => Effect.gen(function* () {
+    const jobs = yield* db.select({
+      id: JobTable.id, notificationID: JobTable.notification_id,
+      title: JobTable.title, status: JobTable.status, taskStatus: JobTable.task_status,
+      started: JobTable.time_created, updated: JobTable.time_updated, recovery: JobTable.recovery,
+    }).from(JobTable).where(eq(JobTable.session_id, sessionID))
+      .orderBy(asc(JobTable.time_created), asc(JobTable.notification_id)).all().pipe(Effect.orDie)
+    // Read only producer metadata, not archived user text or a duplicate transcript.
+    // The latest delivered prompt and every still-pending prompt cover a child blocked
+    // in a tool even when a newer follow-up has already replaced its Job recovery input.
+    const delivered = yield* db.select({ origin: sql<unknown>`json_extract(${SessionMessageTable.data}, '$.metadata.experimental.subagent')` })
+      .from(SessionMessageTable).innerJoin(SessionTable, eq(SessionMessageTable.session_id, SessionTable.id))
+      .where(and(eq(SessionTable.parent_id, sessionID), eq(SessionMessageTable.type, "user"),
+        sql`not exists (select 1 from session_message newer where newer.session_id = ${SessionMessageTable.session_id} and newer.type = 'user' and newer.seq > ${SessionMessageTable.seq})`,
+      )).all().pipe(Effect.orDie)
+    const pending = yield* db.select({ origin: sql<unknown>`json_extract(${SessionInboxTable.payload}, '$.metadata.experimental.subagent')` })
+      .from(SessionInboxTable).innerJoin(SessionTable, eq(SessionInboxTable.session_id, SessionTable.id))
+      .where(and(eq(SessionTable.parent_id, sessionID), eq(SessionInboxTable.type, "user")))
+      .all().pipe(Effect.orDie)
+    const candidates = new Map<string, SessionSubagent.Origin>()
+    for (const row of [...delivered, ...pending]) {
+      const origin = Schema.decodeUnknownOption(Schema.fromJsonString(SessionSubagent.Origin))(row.origin)
+      if (Option.isSome(origin) && origin.value.parentSessionID === sessionID)
+        candidates.set(origin.value.promptID, origin.value)
+    }
+    for (const job of jobs) {
+      const origin = job.recovery.kind === "subagent" ? job.recovery.experimental?.subagent : undefined
+      if (origin?.parentSessionID === sessionID) candidates.set(origin.promptID, origin)
+    }
+    const receipts = new Map<SessionMessage.ID, SessionSubagent.Receipt>()
+    for (const origin of candidates.values()) {
+      const receipt = yield* subagent(db, sessionID, origin.parentMessageID, origin.toolCallID)
+      if (receipt?.origin.promptID === origin.promptID) receipts.set(origin.promptID, receipt)
+    }
+    const facts: SessionBackground.Job[] = jobs.flatMap((job) => {
+      const origin = job.recovery.kind === "subagent" ? job.recovery.experimental?.subagent : undefined
+      // A reverted, mismatched or otherwise unverifiable origin is not a navigable job.
+      if (origin && !receipts.has(origin.promptID)) return []
+      return [{ id: job.id, notificationID: job.notificationID,
+        completionID: origin ? SessionMessage.ID.make(`${origin.promptID}_completion`) : job.notificationID,
+        kind: job.recovery.kind, title: job.title ?? undefined, status: job.status,
+        taskStatus: job.taskStatus ?? undefined, started: job.started,
+        completed: job.status === "running" ? undefined : job.updated,
+        shell: job.recovery.kind === "shell" ? { id: job.recovery.shellID,
+          location: job.recovery.location ? { directory: job.recovery.location.directory } : undefined } : undefined,
+        origin: origin ? receipts.get(origin.promptID)?.origin : undefined }]
+    })
+    return { sessionID, jobs: facts,
+      subagents: [...receipts.values()].filter((receipt) => receipt.status === "pending"
+        || receipt.current && receipt.status === "running"
+        || facts.some((job) => job.origin?.promptID === receipt.origin.promptID))
+        .map((receipt) => Struct.omit(receipt, ["output"])) }
   })).pipe(Effect.orDie)
 })
 

@@ -1095,6 +1095,35 @@ export type ModelVariant = {
 
 export type PermissionRuleset = Array<PermissionRule>
 
+export type SessionBackgroundJob = {
+  id: string
+  notificationID: SessionMessageID
+  completionID: SessionMessageID
+  kind: "shell" | "subagent" | "image"
+  title?: string
+  status: "running" | "completed" | "error" | "cancelled"
+  taskStatus?: "compacted"
+  started: number
+  completed?: number
+  shell?: { id: string; location?: LocationPublicRef }
+  origin?: SessionSubagentOrigin
+}
+
+export type SessionBackgroundSubagent = {
+  origin: SessionSubagentOrigin
+  through: number
+  current: boolean
+  routing: boolean
+  status: "pending" | "running" | "completed" | "compacted" | "error" | "interrupted" | "superseded"
+  started?: number
+  completed?: number
+  messageCount: number
+  partCount: number
+  toolCount: number
+  tools: Array<{ messageID: SessionMessageID; id: string; name: string; status: string; title?: string }>
+  retry?: number
+}
+
 export type SessionSubagentReceipt = {
   origin: SessionSubagentOrigin
   through: number
@@ -1814,6 +1843,15 @@ export type AgentUpdated = {
   type: "agent.updated"
   location?: LocationRef
   data: {}
+}
+
+export type SessionBackgroundChanged = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.background.changed"
+  location?: LocationRef
+  data: { sessionID: SessionID }
 }
 
 export type SessionUsageUpdated = {
@@ -2670,6 +2708,12 @@ export type ConfigEntry =
     }
   | { type: "directory"; path: AbsolutePath }
 
+export type SessionBackgroundView = {
+  sessionID: SessionID
+  jobs: Array<SessionBackgroundJob>
+  subagents: Array<SessionBackgroundSubagent>
+}
+
 export type UsageLimitsInfo = {
   workspace: { id: string; name?: string; usageURL: string }
   go?: UsageLimitsGo
@@ -2969,6 +3013,7 @@ export type V2Event =
   | ProviderUpdated
   | ModelUpdated
   | AgentUpdated
+  | SessionBackgroundChanged
   | SessionCreated
   | SessionAgentSelected
   | SessionModelSelected
@@ -4037,6 +4082,10 @@ export type ExperimentalSessionVisibleContextInput = {
 
 export type ExperimentalSessionVisibleContextOutput = { data: { seq: number; message: SessionMessageInfo } }["data"]
 
+export type ExperimentalSessionBackgroundActivityInput = { readonly sessionID: string }
+
+export type ExperimentalSessionBackgroundActivityOutput = { data: SessionBackgroundView }["data"]
+
 export type ExperimentalSessionSubagentInput = {
   readonly sessionID: string
   readonly messageID: string
@@ -4981,6 +5030,7 @@ export type EventSubscribeInput = {
         | "provider.updated"
         | "model.updated"
         | "agent.updated"
+        | "session.background.changed"
         | "session.created"
         | "session.agent.selected"
         | "session.model.selected"

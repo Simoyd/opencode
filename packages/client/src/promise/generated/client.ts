@@ -105,6 +105,8 @@ import type {
   ExperimentalSessionClearContextOutput,
   ExperimentalSessionVisibleContextInput,
   ExperimentalSessionVisibleContextOutput,
+  ExperimentalSessionBackgroundActivityInput,
+  ExperimentalSessionBackgroundActivityOutput,
   ExperimentalSessionSubagentInput,
   ExperimentalSessionSubagentOutput,
   ExperimentalSessionSubagentReplyInput,
@@ -1188,6 +1190,17 @@ export function make(options: ClientOptions) {
               body: { id: input["id"], text: input["text"], metadata: input["metadata"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 404, 409],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        backgroundActivity: (input: ExperimentalSessionBackgroundActivityInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionBackgroundActivityOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/background`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
               empty: false,
             },
             requestOptions,

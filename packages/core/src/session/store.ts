@@ -52,6 +52,7 @@ export type MessagesInput = {
 }
 
 export interface Interface {
+  readonly background: (sessionID: Session.ID) => ReturnType<typeof SessionHistory.background>
   readonly subagent: (sessionID: Session.ID, messageID: SessionMessage.ID, toolCallID: string) => ReturnType<typeof SessionHistory.subagent>
   readonly compacted: (sessionID: Session.ID) => ReturnType<typeof SessionHistory.compacted>
   readonly transcript: (sessionID: Session.ID, regionID?: SessionMessage.ID) => ReturnType<typeof SessionHistory.transcript>
@@ -142,6 +143,7 @@ const layer = Layer.effect(
 
     return Service.of({
       subagent: (sessionID, messageID, toolCallID) => SessionHistory.subagent(db, sessionID, messageID, toolCallID),
+      background: (sessionID) => SessionHistory.background(db, sessionID),
       compacted: (sessionID) => SessionHistory.compacted(db, sessionID),
       transcript: (sessionID, regionID) => SessionHistory.transcript(db, sessionID, regionID),
       get: Effect.fnUntraced(function* (sessionID) {

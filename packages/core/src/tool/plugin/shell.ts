@@ -8,6 +8,7 @@ import type { Tool } from "@opencode/schema/tool"
 import { Deferred, Effect, Schema, Scope } from "effect"
 import { Environment } from "../../environment/index.js"
 import { Job } from "../../job.js"
+import { Location } from "../../location.js"
 import { FileAccess } from "../../file-access.js"
 import { Permission } from "../../permission.js"
 import { NonNegativeInt } from "../../schema.js"
@@ -103,6 +104,7 @@ export const Plugin = {
   effect: Effect.fn("ShellTool.Plugin")(function* (ctx: Context) {
     const sessions = yield* Session.Service
     const jobs = yield* Job.Service
+    const location = yield* Location.Service
     const scope = yield* Scope.Scope
     const environment = yield* Environment.Service
     const access = yield* FileAccess.Service
@@ -175,6 +177,7 @@ export const Plugin = {
             state: info.status,
             text,
             output,
+            location: { directory: location.directory },
           }),
         })
         if (info.notificationID) yield* jobs.completeBackground(info.notificationID)
@@ -241,6 +244,7 @@ export const Plugin = {
                   sessionID: context.sessionID,
                   shellID: info.id,
                   command: info.command,
+                  location: { directory: location.directory, workspaceID: location.workspaceID },
                 },
                 run,
               })

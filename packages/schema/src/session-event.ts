@@ -699,7 +699,14 @@ export namespace RevertEvent {
   })
 }
 
+/** Advisory invalidation after a committed job change; reconnecting clients reread the view. */
+export const BackgroundChanged = Event.ephemeral({
+  type: "session.background.changed",
+  schema: Base,
+})
+
 export const Definitions = Event.inventory(
+  BackgroundChanged,
   Created,
   AgentSelected,
   ModelSelected,

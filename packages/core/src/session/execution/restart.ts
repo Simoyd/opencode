@@ -128,6 +128,7 @@ export const layer = (options?: Options) =>
               jobID: background.id,
               shellID: recovery.shellID,
               command: recovery.command,
+              location: recovery.location ? { directory: recovery.location.directory } : undefined,
               state,
               text,
             }),
@@ -186,7 +187,8 @@ export const layer = (options?: Options) =>
         if (recovery.experimental) {
           const origin = recovery.experimental.subagent
           const receipt = yield* store.subagent(origin.parentSessionID, origin.parentMessageID, origin.toolCallID)
-          if (!receipt || receipt.origin.promptID !== origin.promptID || (!receipt.current && receipt.status !== "compacted")) {
+          if (!receipt || receipt.origin.promptID !== origin.promptID
+            || (!receipt.current && receipt.status !== "compacted" && receipt.status !== "pending")) {
             yield* jobs.completeBackground(background.notificationID)
             return
           }

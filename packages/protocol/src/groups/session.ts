@@ -39,6 +39,7 @@ import { Form } from "@opencode/schema/form"
 import { PublicSessionMessage } from "./message.js"
 import { SessionTranscript } from "@opencode/schema/session-transcript"
 import { SessionSubagent } from "@opencode/schema/session-subagent"
+import { SessionBackground } from "@opencode/schema/session-background"
 import { SessionContextInput } from "@opencode/schema/session-context-input"
 
 const SessionActive = Schema.Struct({
@@ -567,6 +568,14 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         identifier: "experimental.session.visibleContext",
         description: "Experimental: may change without compatibility guarantees. Append ordinary visible user history while idle, without inbox admission or execution wake.",
       })),
+      HttpApiEndpoint.get("session.backgroundActivity", "/api/experimental/session/:sessionID/background", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({ data: SessionBackground.View }),
+        error: SessionNotFoundError,
+      }).annotateMerge(OpenApi.annotations({
+        identifier: "experimental.session.backgroundActivity",
+        description: "Experimental: may change without compatibility guarantees. Atomic body-free background jobs until notification admission and exact active child invocations, independent of transcript windows. Subscribe before reading; reread serially after session.background.changed and relevant parent/child session events, and after reconnect. Completion IDs correlate with native inbox items; admitted notices remain there until delivery.",
+      })),
       HttpApiEndpoint.get("session.subagent", "/api/experimental/session/:sessionID/subagent/:messageID/:toolCallID", {
         params: { sessionID: Session.ID, messageID: SessionMessage.ID, toolCallID: Schema.String },
         success: Schema.Struct({ data: Schema.NullOr(SessionSubagent.Receipt) }),
@@ -587,7 +596,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         error: [SessionNotFoundError, ConflictError],
       }).middleware(sessionLocationMiddleware).annotateMerge(OpenApi.annotations({
         identifier: "experimental.session.subagentReply",
-        description: "Experimental: may change without compatibility guarantees. Respond only to a pending request in the exact current foreground invocation. Always grants remain child-session local.",
+        description: "Experimental: may change without compatibility guarantees. Respond only to a pending request from an active tool in the exact current child invocation, including background invocations. Always grants remain child-session local.",
       })),
       HttpApiEndpoint.get("session.transcriptRegion", "/api/experimental/session/:sessionID/transcript/:messageID", {
         params: { sessionID: Session.ID, messageID: SessionMessage.ID },

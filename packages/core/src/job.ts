@@ -1,6 +1,6 @@
 export * as Job from "./job.js"
 
-import { asc, eq, or } from "drizzle-orm"
+import { and, asc, eq, or, sql } from "drizzle-orm"
 import { Array, Cause, Clock, Context, Deferred, Effect, Exit, Layer, Schema, Scope, SynchronizedRef } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Database } from "./database/database.js"
@@ -8,6 +8,9 @@ import { JobTable } from "./job/sql.js"
 import { SessionMessage } from "./session/message.js"
 import { SessionSchema } from "./session/schema.js"
 import { SessionSubagent } from "@opencode/schema/session-subagent"
+import { Location } from "@opencode/schema/location"
+import { SessionEvent } from "@opencode/schema/session-event"
+import { Bus } from "./bus.js"
 
 const Background = Schema.Struct({
   id: Schema.String,
@@ -18,6 +21,7 @@ const Background = Schema.Struct({
       sessionID: SessionSchema.ID,
       shellID: Schema.String,
       command: Schema.String,
+      location: Schema.optionalKey(Location.Ref),
     }),
     Schema.Struct({
       kind: Schema.Literal("subagent"),
@@ -147,7 +151,7 @@ export interface Interface {
   readonly cancelSession: (sessionID: SessionSchema.ID) => Effect.Effect<Info[]>
   readonly pendingBackground: Effect.Effect<readonly Background[]>
   readonly runningBackground: Effect.Effect<readonly Recovery[]>
-  readonly completeBackground: (notificationID: SessionMessage.ID) => Effect.Effect<void>
+  readonly completeBackground: (notificationID: SessionMessage.ID, promptID?: SessionMessage.ID) => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Job") {}
@@ -208,6 +212,7 @@ function decrementSession(input: Map<SessionSchema.ID, number>, sessionID: Sessi
  */
 export const make = Effect.gen(function* () {
   const db = (yield* Database.Service).db
+  const bus = yield* Bus.Service
   const state: State = {
     jobs: yield* SynchronizedRef.make(new Map()),
     scope: yield* Scope.Scope,
@@ -260,6 +265,7 @@ export const make = Effect.gen(function* () {
       })
       .run()
       .pipe(Effect.orDie)
+    yield* bus.publish(SessionEvent.BackgroundChanged, { sessionID: values.session_id }, { global: true })
   })
 
   const settle = Effect.fnUntraced(function* (id: string, scope: Scope.Closeable, exit: Exit.Exit<Effect.Success<StartInput["run"]>, unknown>) {
@@ -509,11 +515,13 @@ export const make = Effect.gen(function* () {
       .filter((job) => job.info.status === "running" && matchesSession(job, sessionID))
       .map((job) => job.info.id)
     const cancelled = yield* Effect.forEach(ids, (id) => cancelInternal(id, false))
-    yield* db
+    const removed = yield* db
       .delete(JobTable)
       .where(or(eq(JobTable.session_id, sessionID), eq(JobTable.child_session_id, sessionID)))
-      .run()
+      .returning({ sessionID: JobTable.session_id })
       .pipe(Effect.orDie)
+    for (const owner of new Set(removed.map((row) => row.sessionID)))
+      yield* bus.publish(SessionEvent.BackgroundChanged, { sessionID: owner }, { global: true })
     yield* SynchronizedRef.update(state.jobs, (jobs) => {
       const next = new Map(jobs)
       for (const [id, job] of jobs) {
@@ -553,10 +561,16 @@ export const make = Effect.gen(function* () {
     Effect.withSpan("Job.runningBackground"),
   )
 
-  const completeBackground: Interface["completeBackground"] = Effect.fn("Job.completeBackground")((notificationID) =>
+  const completeBackground: Interface["completeBackground"] = Effect.fn("Job.completeBackground")((notificationID, promptID) =>
     SynchronizedRef.updateEffect(state.jobs, (jobs) =>
       Effect.gen(function* () {
-        yield* db.delete(JobTable).where(eq(JobTable.notification_id, notificationID)).run().pipe(Effect.orDie)
+        // An older joined invocation must not remove a newer invocation's pending result.
+        const removed = yield* db.delete(JobTable).where(and(eq(JobTable.notification_id, notificationID),
+          promptID ? sql`json_extract(${JobTable.recovery}, '$.experimental.subagent.promptID') = ${promptID}` : undefined,
+        )).returning({ sessionID: JobTable.session_id }).pipe(Effect.orDie)
+        for (const row of removed)
+          yield* bus.publish(SessionEvent.BackgroundChanged, { sessionID: row.sessionID }, { global: true })
+        if (promptID && removed.length === 0) return jobs
         const entry = [...jobs].find(([, job]) => job.info.notificationID === notificationID)
         if (!entry || entry[1].info.status === "running") return jobs
         const next = new Map(jobs)
@@ -583,4 +597,4 @@ export const make = Effect.gen(function* () {
 
 const layer = Layer.effect(Service, make)
 
-export const node = makeGlobalNode({ service: Service, layer, deps: [Database.node] })
+export const node = makeGlobalNode({ service: Service, layer, deps: [Database.node, Bus.node] })

@@ -111,6 +111,8 @@ import type {
   ExperimentalSessionClearContextOutput,
   ExperimentalSessionVisibleContextInput,
   ExperimentalSessionVisibleContextOutput,
+  ExperimentalSessionBackgroundActivityInput,
+  ExperimentalSessionBackgroundActivityOutput,
   ExperimentalSessionSubagentInput,
   ExperimentalSessionSubagentOutput,
   ExperimentalSessionSubagentReplyInput,
@@ -907,6 +909,15 @@ const EndpointExperimentalSessionVisibleContext =
       ),
     )
 
+const EndpointExperimentalSessionBackgroundActivity =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionBackgroundActivityInput) =>
+    preserveEffect<ExperimentalSessionBackgroundActivityOutput>()(
+      raw["session.backgroundActivity"]({ params: { sessionID: input["sessionID"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalSessionSubagent =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionSubagentInput) =>
     preserveEffect<ExperimentalSessionSubagentOutput>()(
@@ -988,6 +999,7 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   stageContext: EndpointExperimentalSessionStageContext(raw),
   clearContext: EndpointExperimentalSessionClearContext(raw),
   visibleContext: EndpointExperimentalSessionVisibleContext(raw),
+  backgroundActivity: EndpointExperimentalSessionBackgroundActivity(raw),
   subagent: EndpointExperimentalSessionSubagent(raw),
   subagentReply: EndpointExperimentalSessionSubagentReply(raw),
   transcriptRegion: EndpointExperimentalSessionTranscriptRegion(raw),

@@ -129,6 +129,10 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           return HttpApiSchema.NoContent.make()
         }).pipe(instances.provide(child), locationErrors)
       }))
+      .handle("session.backgroundActivity", Effect.fn(function* (ctx) {
+        yield* requireSession(ctx.params.sessionID)
+        return { data: yield* session.backgroundActivity(ctx.params.sessionID) }
+      }))
       .handle("session.subagent", Effect.fn(function* (ctx) {
         yield* requireSession(ctx.params.sessionID)
         return { data: (yield* session.subagent(ctx.params.sessionID, ctx.params.messageID, ctx.params.toolCallID)) ?? null }
