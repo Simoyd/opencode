@@ -32,6 +32,8 @@ import { Integration } from "@opencode/schema/integration"
 import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes"
 import { location } from "../fixture/location"
 import { tmpdir } from "../fixture/tmpdir"
+import { isolatedAncestry } from "../fixture/ancestry"
+import { withEnv } from "../fixture/env"
 import { testEffect } from "../lib/effect"
 
 const it = testEffect(Layer.empty)
@@ -71,6 +73,7 @@ function testLayer(
     ),
   )
   const built = AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node]), [
+    isolatedAncestry,
     Config.node.replace(Config.configured({ system: false, ...options })),
     Location.node.replace(locationLayer),
     Global.node.replace(Global.layerWith({ config: globalDirectory, home: path.join(globalDirectory, "home") })),
@@ -94,6 +97,45 @@ const provider = {
 }
 
 describe("Config", () => {
+  it.live("private discovery excludes filesystem-home globals through ancestors and aliases but retains project roots", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => Effect.gen(function* () {
+        const home = path.join(tmp.path, "os-home")
+        const privateHome = path.join(tmp.path, "private", "config")
+        const project = path.join(home, "project")
+        yield* Effect.promise(async () => {
+          for (const directory of [privateHome, project, ...[".agents", ".claude", ".opencode", ".config/opencode"].map((name) => path.join(home, name))])
+            await fs.mkdir(directory, { recursive: true })
+          await fs.writeFile(path.join(home, "opencode.json"), "{}")
+          await fs.writeFile(path.join(project, "opencode.json"), "{}")
+          // Directory junctions do not require Windows file-symlink privileges.
+          await fs.symlink(path.join(home, ".agents"), path.join(project, ".agents"), process.platform === "win32" ? "junction" : "dir")
+          await fs.symlink(path.join(home, ".config/opencode"), path.join(project, ".opencode"), process.platform === "win32" ? "junction" : "dir")
+        })
+        const discover = ConfigDiscovery.discover({ system: false }).pipe(Effect.provide(AppNodeBuilder.build(
+          LayerNode.group([FSUtil.node, Global.node, Location.node]), [
+            isolatedAncestry,
+            Global.node.replace(Global.layerWith({ config: privateHome, home: privateHome, filesystemHome: home })),
+            Location.node.replace(Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(project) })))),
+          ],
+        )))
+        const privateSources = yield* withEnv({ OPENCODE_AVALONIA_ENVIRONMENT_ROOT: path.join(tmp.path, "private") }, () => discover)
+        expect(privateSources.global).toBe(AbsolutePath.make(privateHome))
+        expect(privateSources.agents).toContain(AbsolutePath.make(path.join(privateHome, ".agents")))
+        expect(privateSources.agents).not.toContain(AbsolutePath.make(path.join(home, ".agents")))
+        expect(privateSources.agents).not.toContain(AbsolutePath.make(path.join(project, ".agents")))
+        expect(privateSources.claude).toContain(AbsolutePath.make(path.join(privateHome, ".claude")))
+        expect(privateSources.claude).not.toContain(AbsolutePath.make(path.join(home, ".claude")))
+        expect(privateSources.direct).toContain(AbsolutePath.make(path.join(project, "opencode.json")))
+        expect(privateSources.direct).not.toContain(AbsolutePath.make(path.join(home, "opencode.json")))
+        expect(privateSources.project.map((item) => item.path)).not.toContain(AbsolutePath.make(path.join(project, ".opencode")))
+        const ordinarySources = yield* withEnv({ OPENCODE_AVALONIA_ENVIRONMENT_ROOT: undefined }, () => discover)
+        expect(ordinarySources.direct).toContain(AbsolutePath.make(path.join(home, "opencode.json")))
+        expect(ordinarySources.agents).toContain(AbsolutePath.make(path.join(project, ".agents")))
+      })),
+    ),
+  )
+
   it.live("excludes home-level claude and agents directories when global is disabled", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) => {

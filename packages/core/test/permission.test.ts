@@ -429,8 +429,8 @@ describe("Permission", () => {
     }),
   )
 
-  for (const guard of ["configured deny", "missing Session"] as const) {
-    it.effect(`skips pending auto-approval after always for ${guard}`, () =>
+  for (const guard of ["matching request", "configured deny", "missing Session"] as const) {
+    it.effect(`reevaluates pending requests after always for ${guard}`, () =>
       Effect.gen(function* () {
         yield* setup()
         yield* setup([], Session.ID.make("ses_other"))
@@ -459,6 +459,11 @@ describe("Permission", () => {
         }
         yield* selected.service.reply({ requestID: selected.request.id, reply: "always" })
         yield* Fiber.join(selected.fiber)
+        if (guard === "matching request") {
+          yield* Fiber.join(other.fiber)
+          expect(yield* selected.service.list()).toEqual([])
+          return
+        }
         expect(yield* selected.service.list()).toEqual([other.request])
         expect(other.fiber.pollUnsafe()).toBeUndefined()
         yield* Fiber.interrupt(other.fiber)

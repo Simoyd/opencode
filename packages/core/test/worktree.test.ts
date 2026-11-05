@@ -29,11 +29,12 @@ import { Workspace } from "@opencode/schema/workspace"
 import { host } from "./plugin/host"
 import { initRepo } from "./fixture/git"
 import { tmpdir } from "./fixture/tmpdir"
+import { isolatedAncestry } from "./fixture/ancestry"
 import { testEffect } from "./lib/effect"
 
 class Fixture extends Context.Service<Fixture, Effect.Success<ReturnType<typeof makeFixture>>>()("WorktreeFixture") {}
 
-const infrastructure = AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, Bus.node]))
+const infrastructure = AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, Bus.node]), [isolatedAncestry])
 const it = testEffect(
   Layer.unwrap(
     Effect.gen(function* () {
@@ -61,6 +62,7 @@ function worktreeLayer(
   return AppNodeBuilder.build(
     LayerNode.group([Worktree.node, WorktreeStrategies.node, Git.node, FSUtil.node, Location.node, Global.node]),
     [
+      isolatedAncestry,
       Database.node.replace(Layer.succeed(Database.Service, database)),
       Bus.node.replace(Layer.succeed(Bus.Service, bus)),
       Global.node.replace(Global.layerWith({ data })),
@@ -285,7 +287,7 @@ describe("Worktree", () => {
         .set({
           commands: {
             start:
-              "bun -e \"await Bun.write('setup.json', JSON.stringify([process.env.OPENCODE_WORKTREE_BASE, process.env.OPENCODE_WORKTREE_PATH, process.cwd()]))\"",
+              `${JSON.stringify(process.execPath.replaceAll("\\", "/"))} -e "await Bun.write('setup.json', JSON.stringify([process.env.OPENCODE_WORKTREE_BASE, process.env.OPENCODE_WORKTREE_PATH, process.cwd()]))"`,
           },
         })
         .where(eq(ProjectTable.id, input.projectID))
@@ -343,7 +345,7 @@ describe("Worktree", () => {
         projectID: initial.id,
         commands: {
           start:
-            "bun -e \"await Bun.write('setup.json', JSON.stringify([process.env.OPENCODE_WORKTREE_BASE, process.env.OPENCODE_WORKTREE_PATH, process.cwd()]))\"",
+            `${JSON.stringify(process.execPath.replaceAll("\\", "/"))} -e "await Bun.write('setup.json', JSON.stringify([process.env.OPENCODE_WORKTREE_BASE, process.env.OPENCODE_WORKTREE_PATH, process.cwd()]))"`,
         },
       })
 
@@ -966,7 +968,7 @@ describe("Worktree", () => {
         ])
         yield* ConfigWorktreePlugin.Plugin.effect(host()).pipe(
           Effect.provideService(Location.Service, { directory: nested, project }),
-          Effect.provideService(Global.Service, { ...global, home }),
+          Effect.provideService(Global.Service, { ...global, home: path.join(home, "private"), filesystemHome: home }),
         )
 
         const created = yield* worktrees.create({ name: "task" })

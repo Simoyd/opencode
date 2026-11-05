@@ -10,6 +10,13 @@ import { Reference } from "@opencode/core/reference"
 import { Repository } from "@opencode/core/repository"
 import { RepositoryCache } from "@opencode/core/repository-cache"
 import { it } from "./lib/effect"
+import path from "path"
+import { Config } from "@opencode/core/config"
+import { ConfigReferencePlugin } from "@opencode/core/config/plugin/reference"
+import { Document, Info } from "@opencode/schema/config"
+import { Location } from "@opencode/core/location"
+import { location } from "./fixture/location"
+import { host } from "./plugin/host"
 
 const cache = Layer.mock(RepositoryCache.Service, {
   ensure: () => Effect.die("unexpected Git materialization"),
@@ -19,6 +26,21 @@ const referenceLayer = AppNodeBuilder.build(LayerNode.group([Reference.node, Bus
 ])
 
 describe("Reference", () => {
+  it.effect("configured home references use filesystem home rather than private discovery home", () =>
+    Effect.gen(function* () {
+      const references = yield* Reference.Service
+      const home = path.resolve("synthetic-os-home")
+      yield* ConfigReferencePlugin.Plugin.effect(host({ reference: {
+        transform: references.transform, reload: references.reload, list: () => Effect.die("unused reference.list"),
+      } })).pipe(
+        Effect.provide(Config.testLayer([new Document({ type: "document", info: new Info({ references: { docs: "~/docs" } }) })])),
+        Effect.provideService(Global.Service, Global.make({ home: path.resolve("synthetic-private"), filesystemHome: home })),
+        Effect.provideService(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(home) }))),
+      )
+      expect(yield* references.list()).toMatchObject([{ name: "docs", path: path.join(home, "docs") }])
+    }).pipe(Effect.provide(referenceLayer)),
+  )
+
   it.effect("reads the current editor source by name", () =>
     Effect.gen(function* () {
       const references = yield* Reference.Service

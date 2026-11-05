@@ -1,4 +1,6 @@
-import { expect } from "bun:test"
+import { expect, test } from "bun:test"
+import path from "path"
+import { tmpdir } from "./fixture/tmpdir"
 import { Effect } from "effect"
 import { ChildProcess } from "effect/process"
 import { AppProcess } from "@opencode/util/process"
@@ -19,6 +21,41 @@ const owned = {
   OPENCODE_PURE: "1",
   OPENCODE_EXPERIMENTAL_FIXTURE: "1",
 }
+
+test("private and ordinary homes keep filesystem expansion and tool environment separate from implicit defaults", async () => {
+  await using tmp = await tmpdir()
+  const home = path.join(tmp.path, "os-home")
+  const profile = path.join(tmp.path, "private")
+  for (const privateMode of [false, true]) {
+    const env = {
+      ...process.env,
+      OPENCODE_TEST_HOME: home,
+      OPENCODE_AVALONIA_ENVIRONMENT_ROOT: privateMode ? profile : undefined,
+      OPENCODE_CONFIG_DIR: undefined, OPENCODE_DB: undefined, OPENCODE_PLUGIN_META_FILE: undefined,
+      OPENCODE_CONFIG: undefined, OPENCODE_CONFIG_CONTENT: undefined, OPENCODE_AUTH_CONTENT: undefined,
+    }
+    const child = Bun.spawn({
+      cmd: [process.execPath, "-e", `
+        import { Global } from "@opencode/util/global"
+        import { FileAccess } from "@opencode/core/file-access"
+        console.log(JSON.stringify({ filesystem: Global.Path.filesystemHome, discovery: Global.Path.home,
+          config: Global.Path.config, file: FileAccess.resolvePath("/workspace", "~/docs/file.txt"),
+          directory: FileAccess.resolvePath("/workspace", "~"),
+          ordinary: [process.env.HOME, process.env.XDG_CONFIG_HOME] }))
+      `],
+      cwd: path.join(import.meta.dir, ".."), env, stdout: "pipe", stderr: "pipe",
+    })
+    const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+    expect(code, stderr).toBe(0)
+    const result = JSON.parse(stdout)
+    expect(result).toMatchObject({
+      filesystem: home, discovery: privateMode ? path.join(profile, "config") : home,
+      file: path.join(home, "docs/file.txt"), directory: home,
+      ordinary: [process.env.HOME, process.env.XDG_CONFIG_HOME],
+    })
+    if (privateMode) expect(result.config).toBe(path.join(profile, "config"))
+  }
+})
 
 it.live("private child, tool, PTY and Claude environment boundary removes controls, not user environment", () =>
   withEnv(owned, () => Effect.gen(function* () {

@@ -3426,6 +3426,8 @@ describe("SessionRunnerLLM", () => {
       yield* s.session.prompt({ sessionID, id: old.id, text: "Retried old work", resume: false })
       yield* s.session.prompt({ sessionID, text: "Scheduled work", origin: "automation", resume: false })
       yield* s.session.visibleContext({ sessionID, id: SessionMessage.ID.create(), text: "Visible context" })
+      yield* s.session.interrupt(sessionID, { resume: true })
+      yield* s.session.wait(sessionID)
       yield* s.resume
       expect(yield* SessionContinuation.paused(s.db, sessionID)).toBe(true)
       expect((yield* s.inbox).map((item) => item.id)).toEqual(expect.arrayContaining([old.id, notice.id]))

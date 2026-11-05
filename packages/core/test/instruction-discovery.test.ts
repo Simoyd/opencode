@@ -19,6 +19,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { tempGlobalLayer } from "./fixture/global"
 import { location } from "./fixture/location"
 import { tmpdir } from "./fixture/tmpdir"
+import { withEnv } from "./fixture/env"
 import { readInitial, readUpdate, state } from "./lib/instructions"
 import { testEffect } from "./lib/effect"
 import { host } from "./plugin/host"
@@ -28,6 +29,7 @@ const it = testEffect(Layer.empty)
 const instructionLayer = (input: {
   config?: string
   home?: string
+  filesystemHome?: string
   locationServiceLayer: Layer.Layer<Location.Service>
   filesystemLayer?: Layer.Layer<FSUtil.Service>
   instructions?: string[]
@@ -55,6 +57,7 @@ const instructionLayer = (input: {
             ? Global.layerWith({
                 ...(input.config ? { config: input.config } : {}),
                 ...(input.home ? { home: input.home } : {}),
+                ...(input.filesystemHome ? { filesystemHome: input.filesystemHome } : {}),
               })
             : tempGlobalLayer,
         ),
@@ -195,6 +198,36 @@ describe("InstructionDiscovery", () => {
 })
 
 describe("ConfigInstructionPlugin.Plugin", () => {
+  // File symlinks require privileges on Windows; Linux proves this alias boundary.
+  ;(process.platform === "win32" ? it.live.skip : it.live)("private implicit instruction discovery excludes the OS-home file and its project alias", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => Effect.gen(function* () {
+        const home = path.join(tmp.path, "os-home")
+        const project = path.join(home, "project")
+        const config = path.join(tmp.path, "private", "config")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(project, { recursive: true })
+          await fs.mkdir(config, { recursive: true })
+          await fs.writeFile(path.join(home, "AGENTS.md"), "excluded OS-home instructions")
+          await fs.writeFile(path.join(config, "AGENTS.md"), "private instructions")
+          await fs.symlink(path.join(home, "AGENTS.md"), path.join(project, "AGENTS.md"))
+        })
+        yield* withEnv({ OPENCODE_AVALONIA_ENVIRONMENT_ROOT: path.dirname(config) }, () =>
+          Effect.gen(function* () {
+            const discovery = yield* start()
+            const initial = yield* readInitial(yield* discovery.load())
+            expect(initial.text).toBe(`Instructions from: ${path.join(config, "AGENTS.md")}\nprivate instructions`)
+          }).pipe(Effect.provide(instructionLayer({
+            config, home: config, filesystemHome: home,
+            locationServiceLayer: Layer.succeed(Location.Service, Location.Service.of(location(
+              { directory: AbsolutePath.make(project) }, { projectDirectory: AbsolutePath.make(home) },
+            ))),
+          }))),
+        )
+      })),
+    ),
+  )
+
   it.live("loads global and upward project files and rescans them on change", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
@@ -349,7 +382,8 @@ describe("ConfigInstructionPlugin.Plugin", () => {
           Effect.provide(
             instructionLayer({
               config: path.join(tmp.path, "global"),
-              home: tmp.path,
+              home: path.join(tmp.path, "private-home"),
+              filesystemHome: tmp.path,
               instructions: [
                 "rules/*.md",
                 absolute,

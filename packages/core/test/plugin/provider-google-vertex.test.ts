@@ -5,8 +5,12 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { GoogleVertexPlugin } from "@opencode/core/plugin/provider/google-vertex"
 import { Provider } from "@opencode/core/provider"
+import { Integration } from "@opencode/core/integration"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
+import path from "path"
+import fs from "fs/promises"
+import { tmpdirScoped } from "../fixture/tmpdir"
 
 const it = testEffect(PluginTestLayer)
 
@@ -43,6 +47,26 @@ function withEnv<A, E, R>(vars: Record<string, string | undefined>, effect: () =
 }
 
 describe("GoogleVertexPlugin", () => {
+  it.live("explicit home-relative gcloud configuration uses filesystem home", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(tmp.path, "cloud", "configurations"), { recursive: true })
+        await fs.writeFile(path.join(tmp.path, "cloud", "configurations", "config_default"), "[core]\nproject = synthetic-home-project\n")
+      })
+      yield* withEnv({ OPENCODE_TEST_HOME: tmp.path, CLOUDSDK_CONFIG: "~/cloud",
+        GOOGLE_VERTEX_PROJECT: undefined, GOOGLE_CLOUD_PROJECT: undefined, GCP_PROJECT: undefined, GCLOUD_PROJECT: undefined }, () =>
+        Effect.gen(function* () {
+          yield* addPlugin()
+          const integrations = yield* Integration.Service
+          expect(required(yield* integrations.get(Integration.ID.make("google-vertex"))).methods).toContainEqual(expect.objectContaining({
+            id: "google-adc", form: expect.arrayContaining([expect.objectContaining({ key: "project", default: "synthetic-home-project" })]),
+          }))
+        }),
+      )
+    }),
+  )
+
   it.effect("ignores OpenAI-compatible providers that are not Google Vertex", () =>
     Effect.gen(function* () {
       const catalog = yield* Provider.Service

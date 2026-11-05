@@ -4,6 +4,7 @@ import { Form } from "@opencode/core/form"
 import { Instance } from "@opencode/core/instance"
 import { Permission } from "@opencode/core/permission"
 import { PermissionSaved } from "@opencode/core/permission/saved"
+import { Project } from "@opencode/core/project"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
@@ -18,6 +19,7 @@ import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
 import { tempGlobalLayer } from "../../core/test/fixture/global"
 import { invocation } from "../../core/test/fixture/subagent"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
+import { isolatedAncestry } from "../../core/test/fixture/ancestry"
 import { it } from "../../core/test/lib/effect"
 import { createEmbeddedRoutes } from "../src/routes"
 
@@ -31,7 +33,7 @@ const setup = Effect.gen(function* () {
         models: { fetch: false },
         fs: { filewatcher: false },
       },
-      [Global.node.replace(tempGlobalLayer)],
+      [Global.node.replace(tempGlobalLayer), isolatedAncestry],
     ).pipe(Layer.provide(HttpServer.layerServices)),
   )
   const sessions = Context.get(context, Session.Service)
@@ -78,9 +80,23 @@ const setup = Effect.gen(function* () {
   return { context, sessions, bus, instances, request, parent, child, origin, source, bind, route, snapshot }
 })
 
-it.live("routes background approvals to the delivered owner while a follow-up waits; Always saves native project grants", () =>
+for (const moved of [false, true]) {
+it.live(`routes background approvals to the delivered owner while a follow-up waits; Always saves native project grants (moved=${moved})`, () =>
   Effect.gen(function* () {
     const f = yield* setup
+    if (moved) {
+      const destination = yield* tmpdirScoped()
+      const project = yield* Context.get(f.context, Project.Service).resolve(AbsolutePath.make(destination.path))
+      // Seed the canonical move event; the route must resolve the child's current
+      // Location, not the parent's or the invocation's original placement.
+      yield* f.bus.publish(SessionEvent.Moved, {
+        sessionID: f.child.id,
+        location: { directory: AbsolutePath.make(destination.path) },
+        projectID: project.id,
+      })
+    }
+    const child = yield* f.sessions.get(f.child.id)
+    expect(child.projectID === f.parent.projectID).toBe(!moved)
     const requested = yield* f.bus
       .subscribe(Permission.Event.Asked)
       .pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
@@ -92,7 +108,7 @@ it.live("routes background approvals to the delivered owner while a follow-up wa
         save: ["echo *"],
         source: { type: "tool", ...f.source },
       }),
-    ).pipe(f.instances.provide(f.child), Effect.forkScoped({ startImmediately: true }))
+    ).pipe(f.instances.provide(child), Effect.forkScoped({ startImmediately: true }))
     const event = (yield* Fiber.join(requested)).valueOrUndefined
     if (!event) return yield* Effect.die("permission request missing")
     const pending = event.data
@@ -109,6 +125,11 @@ it.live("routes background approvals to the delivered owner while a follow-up wa
     expect((yield* f.request(f.route(f.origin, f.child.id), { promptID: f.origin.promptID, interaction })).status).toBe(
       409,
     )
+    for (const changed of [{ save: ["invented *"] }, { message: "changed explanation" }])
+      expect((yield* f.request(f.route(), {
+        promptID: f.origin.promptID,
+        interaction: { ...interaction, request: { ...pending, ...changed } },
+      })).status).toBe(409)
     expect((yield* f.snapshot).subagents).toMatchObject([
       { origin: { promptID: f.origin.promptID }, current: true, routing: true },
       { origin: { promptID: next.promptID }, status: "pending", routing: false },
@@ -119,12 +140,15 @@ it.live("routes background approvals to the delivered owner while a follow-up wa
     expect((yield* f.sessions.get(f.parent.id)).permissions ?? []).toEqual([])
     const grandchild = yield* f.sessions.create({ parentID: f.child.id })
     expect(grandchild.permissions).toEqual(f.child.permissions)
-    expect(yield* Context.get(f.context, PermissionSaved.Service).list({ projectID: f.child.projectID })).toMatchObject([
-      { action: "shell", resource: "echo *", projectID: f.child.projectID },
+    expect(yield* Context.get(f.context, PermissionSaved.Service).list({ projectID: child.projectID })).toMatchObject([
+      { action: "shell", resource: "echo *", projectID: child.projectID },
     ])
+    if (moved)
+      expect(yield* Context.get(f.context, PermissionSaved.Service).list({ projectID: f.parent.projectID })).toEqual([])
     expect((yield* f.request(f.route(), { promptID: f.origin.promptID, interaction })).status).toBe(409)
   }),
 )
+}
 
 it.live(
   "routes exact background forms and rejects wrong source, hidden owner, hidden prompt and delivered supersession",
