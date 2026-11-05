@@ -848,7 +848,7 @@ function loadHomePermissions(home: string) {
 
     yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) })).pipe(
       Effect.provide(Config.testLayer(entries)),
-      Effect.provideService(Global.Service, Global.Service.of({ ...Global.make(), home })),
+      Effect.provideService(Global.Service, Global.make({ home: "/synthetic/private/config", filesystemHome: home })),
     )
 
     const agent = yield* agents.get(build)

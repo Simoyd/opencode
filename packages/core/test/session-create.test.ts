@@ -504,29 +504,6 @@ describe("Session.create", () => {
     }),
   )
 
-  it.effect("keeps non-inheritable permission grants on their owning session only", () =>
-    Effect.gen(function* () {
-      const session = yield* Session.Service
-      const bus = yield* Bus.Service
-      const { db } = yield* Database.Service
-      const policy = { action: "edit", resource: "/host/**", effect: "allow" as const }
-      const grant = { action: "shell", resource: "*", effect: "allow" as const, experimental: { inherit: false } }
-      const parent = yield* session.create({ location, permissions: [policy, grant] })
-      expect((yield* session.get(parent.id)).permissions).toEqual([policy, grant])
-      const child = yield* session.create({ parentID: parent.id })
-      expect(child.permissions).toEqual([policy])
-      yield* session.prompt({ sessionID: parent.id, text: "fork source", resume: false })
-      yield* SessionInbox.promote(db, bus, parent.id, "steer")
-      expect((yield* session.fork({ sessionID: parent.id })).permissions).toEqual([policy])
-      yield* session.setPermissions({ sessionID: child.id, permissions: [policy, grant] })
-      expect((yield* session.create({ parentID: child.id })).permissions).toEqual([policy])
-      yield* session.prompt({ sessionID: child.id, text: "child fork source", resume: false })
-      yield* SessionInbox.promote(db, bus, child.id, "steer")
-      expect((yield* session.fork({ sessionID: child.id })).permissions).toEqual([policy])
-      expect((yield* session.get(parent.id)).permissions).toEqual([policy, grant])
-    }),
-  )
-
   it.effect("inherits location from an existing parent when omitted", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service

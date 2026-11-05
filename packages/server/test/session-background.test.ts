@@ -78,7 +78,7 @@ const setup = Effect.gen(function* () {
   return { context, sessions, bus, instances, request, parent, child, origin, source, bind, route, snapshot }
 })
 
-it.live("routes background approvals to the delivered owner while a follow-up waits; Always stays child-local", () =>
+it.live("routes background approvals to the delivered owner while a follow-up waits; Always saves native project grants", () =>
   Effect.gen(function* () {
     const f = yield* setup
     const requested = yield* f.bus
@@ -115,21 +115,13 @@ it.live("routes background approvals to the delivered owner while a follow-up wa
     ])
     expect((yield* f.request(f.route(), { promptID: f.origin.promptID, interaction })).status).toBe(204)
     yield* Fiber.join(assertion)
-    expect((yield* f.sessions.get(f.child.id)).permissions).toContainEqual({
-      action: "shell",
-      resource: "echo *",
-      effect: "allow",
-      experimental: { inherit: false },
-    })
+    expect((yield* f.sessions.get(f.child.id)).permissions).toEqual(f.child.permissions)
     expect((yield* f.sessions.get(f.parent.id)).permissions ?? []).toEqual([])
     const grandchild = yield* f.sessions.create({ parentID: f.child.id })
-    expect(grandchild.permissions ?? []).not.toContainEqual({
-      action: "shell",
-      resource: "echo *",
-      effect: "allow",
-      experimental: { inherit: false },
-    })
-    expect(yield* Context.get(f.context, PermissionSaved.Service).list({ projectID: f.child.projectID })).toEqual([])
+    expect(grandchild.permissions).toEqual(f.child.permissions)
+    expect(yield* Context.get(f.context, PermissionSaved.Service).list({ projectID: f.child.projectID })).toMatchObject([
+      { action: "shell", resource: "echo *", projectID: f.child.projectID },
+    ])
     expect((yield* f.request(f.route(), { promptID: f.origin.promptID, interaction })).status).toBe(409)
   }),
 )
