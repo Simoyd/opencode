@@ -7,6 +7,7 @@ import path from "path"
 import { Effect, Option, PubSub, Schema, Stream } from "effect"
 import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
+import { ConfigDiscovery } from "../discovery.js"
 import { ConfigMarkdown } from "../markdown.js"
 import { FSUtil } from "@opencode/util/fs-util"
 import { ConfigAgentV1 } from "../../v1/config/agent.js"
@@ -38,10 +39,13 @@ export const Plugin = define({
     const config = yield* Config.Service
     const fs = yield* FSUtil.Service
     const global = yield* Global.Service
+    const implicitSource = yield* ConfigDiscovery.implicitSource
     const loadEntry = Effect.fnUntraced(function* (entry: Entry) {
       if (entry.type === "document") return [entry]
       if (entry.type !== "directory") return []
-      const files = yield* discover(fs, entry.path)
+      const files = yield* discover(fs, entry.path).pipe(
+        Effect.flatMap((files) => Effect.filter(files, (file) => implicitSource(file.filepath))),
+      )
       return yield* Effect.forEach(files, (file) =>
         fs.readFileStringSafe(file.filepath).pipe(
           Effect.flatMap((content) => (content ? decode(file, content) : Effect.succeed(undefined))),

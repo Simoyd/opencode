@@ -12,6 +12,23 @@ import type { Options } from "../config.js"
 
 export const names = ["opencode.json", "opencode.jsonc"]
 
+/** Apply to automatic sources, including descendants discovered beneath an admitted root.
+ * Explicit config files and configured skill/instruction paths are user requests, not discovery.
+ */
+export const implicitSource = Effect.gen(function* () {
+  const fs = yield* FSUtil.Service
+  const global = yield* Global.Service
+  const excluded = SidecarEnvironment.isolatedRoot()
+    ? yield* Effect.forEach(
+        [".agents", ".claude", ".opencode", ".config/opencode", ...names].map((name) => path.join(global.filesystemHome, name)),
+        (item) => fs.resolve(item),
+      )
+    : []
+  return (file: string) => excluded.length === 0
+    ? Effect.succeed(true)
+    : fs.resolve(file).pipe(Effect.map((resolved) => !excluded.some((root) => FSUtil.contains(root, resolved))))
+})
+
 /** Eligible sources in priority order, including paths that may appear later. */
 export interface Sources {
   readonly system?: { readonly path: AbsolutePath; readonly present: boolean }
@@ -95,20 +112,13 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
   )
 
   const globalEnabled = options?.global !== false
-  // Private discovery must not regain real-home globals through an ancestor or symlink.
-  const excluded = SidecarEnvironment.isolatedRoot()
-    ? yield* Effect.forEach(
-        [".agents", ".claude", ".opencode", ".config/opencode", ...names].map((name) => path.join(global.filesystemHome, name)),
-        (item) => fs.resolve(item),
-      )
-    : []
+  const allowed = yield* implicitSource
   const globalFiles = yield* Effect.forEach(
     configDirectories.flatMap((directory) => names.map((name) => path.join(directory, name))),
     (file) => fs.resolve(file),
   )
   // Global sources must not re-enter through the project walk.
-  const visible = discovered
-    .filter(({ resolved }) => !excluded.some((root) => resolved === root || resolved.startsWith(root + path.sep)))
+  const visible = (yield* Effect.filter(discovered, ({ resolved }) => allowed(resolved)))
     .filter(({ resolved }) =>
       globalEnabled
         ? !globalRoots.includes(resolved) && !globalFiles.includes(resolved)

@@ -41,6 +41,7 @@ import { PluginTestLayer } from "../plugin/fixture"
 import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes"
 import { location } from "../fixture/location"
 import { tmpdir } from "../fixture/tmpdir"
+import { isolatedAncestry } from "../fixture/ancestry"
 
 const it = testEffect(
   Layer.merge(
@@ -486,7 +487,8 @@ describe("config plugin reloads", () => {
 
 function liveConfig(directory: string, native?: Watcher.NativeInterface, options: Config.Options = { global: false }) {
   return AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node, Reference.node, Global.node, Location.node]), [
-    Config.node.replace(Config.configured(options)),
+    isolatedAncestry,
+    Config.node.replace(Config.configured({ system: false, ...options })),
     Location.node.replace(
       Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(directory) }))),
     ),

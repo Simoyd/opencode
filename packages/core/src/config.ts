@@ -124,6 +124,7 @@ export const layer = (options?: Options) =>
       const bus = yield* Bus.Service
       const credentials = yield* Credential.Service
       const globalService = yield* Global.Service
+      const implicitSource = yield* ConfigDiscovery.implicitSource
       const wellknown = yield* WellKnown.Service
       const processes = yield* AppProcess.Service
       const integrations = new Map<string, ConfigIntegration.Document>()
@@ -265,7 +266,8 @@ export const layer = (options?: Options) =>
 
       const loadDirectory = Effect.fnUntraced(function* (directory: AbsolutePath) {
         return [
-          ...(yield* Effect.forEach(ConfigDiscovery.names, (file) => loadFile(path.join(directory, file))).pipe(
+          ...(yield* Effect.filter(ConfigDiscovery.names.map((file) => path.join(directory, file)), implicitSource).pipe(
+            Effect.flatMap((files) => Effect.forEach(files, loadFile)),
             Effect.map((configs) => configs.filter((config): config is Document => config !== undefined)),
           )),
           new Directory({ type: "directory", path: directory }),

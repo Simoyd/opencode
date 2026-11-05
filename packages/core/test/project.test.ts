@@ -16,8 +16,9 @@ import { initGit } from "./fixture/git"
 import { countingSpawner } from "./fixture/spawn"
 import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { isolatedAncestry } from "./fixture/ancestry"
 
-const it = testEffect(AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, Bus.node])))
+const it = testEffect(AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, Bus.node]), [isolatedAncestry]))
 
 describe("Project.list", () => {
   it.effect("returns complete projects ordered by recent activity", () =>

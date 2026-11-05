@@ -7,6 +7,7 @@ import { Global } from "@opencode/util/global"
 import path from "path"
 import { Effect, FiberMap, PubSub, Semaphore, Stream } from "effect"
 import { Config } from "../../config.js"
+import { ConfigDiscovery } from "../discovery.js"
 import { Watcher } from "../../filesystem/watcher.js"
 import { Location } from "../../location.js"
 import { AbsolutePath } from "../../schema.js"
@@ -15,7 +16,7 @@ import { SkillDiscovery } from "../../skill/discovery.js"
 import { SkillFile } from "./skill-file.js"
 import { SkillScan } from "./skill-scan.js"
 
-type Source = Skill.DirectorySource | Skill.UrlSource
+type Source = { source: Skill.DirectorySource | Skill.UrlSource; implicit: boolean }
 
 export const Plugin = define({
   id: "opencode.config.skill",
@@ -26,6 +27,7 @@ export const Plugin = define({
     const global = yield* Global.Service
     const location = yield* Location.Service
     const watcher = yield* Watcher.Service
+    const implicitSource = yield* ConfigDiscovery.implicitSource
     const loaded: { entries: Entry[]; skills: Skill.Info[] } = {
       entries: yield* config.entries(),
       skills: [],
@@ -79,19 +81,23 @@ export const Plugin = define({
 
     const sources = () => {
       const result: Source[] = []
-      const add = (source: Source) => {
-        if (result.some((item) => Skill.Source.equals(item, source))) return
-        result.push(source)
+      const add = (source: Source["source"], implicit: boolean) => {
+        const existing = result.find((item) => Skill.Source.equals(item.source, source))
+        if (existing) {
+          existing.implicit &&= implicit
+          return
+        }
+        result.push({ source, implicit })
       }
       const directories = loaded.entries.flatMap((entry) => (entry.type === "directory" ? [entry.path] : []))
       const items = loaded.entries.flatMap((entry) => (entry.type === "document" ? (entry.info.skills ?? []) : []))
       for (const directory of directories) {
-        add(Skill.DirectorySource.make({ type: "directory", path: AbsolutePath.make(path.join(directory, "skill")) }))
-        add(Skill.DirectorySource.make({ type: "directory", path: AbsolutePath.make(path.join(directory, "skills")) }))
+        add(Skill.DirectorySource.make({ type: "directory", path: AbsolutePath.make(path.join(directory, "skill")) }), true)
+        add(Skill.DirectorySource.make({ type: "directory", path: AbsolutePath.make(path.join(directory, "skills")) }), true)
       }
       for (const item of items) {
         if (URL.canParse(item) && /^(https?:)$/.test(new URL(item).protocol)) {
-          add(Skill.UrlSource.make({ type: "url", url: item }))
+          add(Skill.UrlSource.make({ type: "url", url: item }), false)
           continue
         }
         const expanded = item.startsWith("~/") ? path.join(global.filesystemHome, item.slice(2)) : item
@@ -100,13 +106,14 @@ export const Plugin = define({
             type: "directory",
             path: AbsolutePath.make(path.isAbsolute(expanded) ? expanded : path.join(location.directory, expanded)),
           }),
+          false,
         )
       }
       return result
     }
 
-    const load = Effect.fn("ConfigSkillPlugin.load")(function* (source: Source) {
-      const directories =
+    const load = Effect.fn("ConfigSkillPlugin.load")(function* ({ source, implicit }: Source) {
+      const candidates =
         source.type === "directory"
           ? [source.path]
           : yield* discovery.pull(source.url).pipe(
@@ -117,10 +124,12 @@ export const Plugin = define({
                 }).pipe(Effect.as([] as AbsolutePath[])),
               ),
             )
+      const directories = implicit ? yield* Effect.filter(candidates, implicitSource) : candidates
       const roots = (yield* Effect.forEach(directories, watchDirectory)).flat()
       const skills: Skill.Info[] = []
       for (const directory of directories) {
         for (const filepath of yield* SkillScan.scan(directory)) {
+          if (implicit && !(yield* implicitSource(filepath))) continue
           const resolved = yield* fs.realPath(filepath).pipe(Effect.orElseSucceed(() => filepath))
           if (!roots.some((root) => FSUtil.contains(root, resolved))) yield* watch(resolved, "file")
           const content = yield* fs.readFileStringSafe(filepath).pipe(Effect.orElseSucceed(() => undefined))
@@ -158,7 +167,7 @@ export const Plugin = define({
         if (file) {
           yield* Effect.logInfo("skills rescanned", {
             file,
-            sources: current.map(Skill.Source.key),
+            sources: current.map((item) => Skill.Source.key(item.source)),
             skills: loaded.skills.map((skill) => skill.id),
           })
         }

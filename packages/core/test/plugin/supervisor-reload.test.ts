@@ -1,5 +1,6 @@
 import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
+import { isolatedAncestry } from "../fixture/ancestry"
 import path from "path"
 import { Deferred, Duration, Effect, Fiber, Layer, LayerMap, Schedule } from "effect"
 import { TestClock } from "effect/testing"
@@ -66,6 +67,8 @@ const instances = Layer.effect(
       idleTimeToLive: Duration.infinity,
     })
     const bindings: LayerNode.Replacements = [
+      isolatedAncestry,
+      Config.node.replace(Config.configured({ system: false })),
       Global.node.replace(tempGlobalLayer),
       offlineModels,
       Npm.node.replace(npmLayer),

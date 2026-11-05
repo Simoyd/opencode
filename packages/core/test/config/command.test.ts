@@ -35,6 +35,8 @@ import { tempGlobalLayer } from "../fixture/global"
 import { offlineModels } from "../fixture/models"
 import { testEffect } from "../lib/effect"
 import { host } from "../plugin/host"
+import { withEnv } from "../fixture/env"
+import { isolatedAncestry } from "../fixture/ancestry"
 
 const shellLayer = Layer.succeed(
   ShellSelect.Service,
@@ -51,6 +53,7 @@ const it = testEffect(
       Command.node,
       Bus.node,
       FSUtil.node,
+      Global.node,
       AppProcess.node,
       Location.node,
       ShellSelect.node,
@@ -154,6 +157,33 @@ describe("ConfigCommandPlugin.Plugin", () => {
       }),
     )
   }
+
+  it.live("private command discovery excludes descendant aliases but retains configured commands", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => Effect.gen(function* () {
+        const home = path.join(tmp.path, "home")
+        const root = path.join(tmp.path, "project/.opencode")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(home, ".config/opencode"), { recursive: true })
+          await fs.mkdir(path.join(root, "commands"), { recursive: true })
+          await fs.writeFile(path.join(home, ".config/opencode/command.md"), "External command")
+          await fs.writeFile(path.join(root, "commands/local.md"), "Local command")
+          await fs.symlink(path.join(home, ".config/opencode/command.md"), path.join(root, "commands/aliased.md"))
+        })
+        const commands = yield* Command.Service
+        yield* withEnv({ OPENCODE_AVALONIA_ENVIRONMENT_ROOT: path.join(tmp.path, "private") }, () =>
+          ConfigCommandPlugin.Plugin.effect(host({ command: { list: () => Effect.die("unused"), transform: commands.transform, reload: commands.reload } })).pipe(
+            Effect.provideService(Global.Service, Global.make({ home: path.join(tmp.path, "private"), filesystemHome: home })),
+            Effect.provide(Config.testLayer([
+              new Directory({ type: "directory", path: AbsolutePath.make(root) }),
+              new Document({ type: "document", info: Info.make({ commands: { explicit: { template: "Explicit command" } } }) }),
+            ])),
+          ),
+        )
+        expect((yield* commands.list()).map((command) => command.name)).toEqual(["local", "explicit"])
+      })),
+    ),
+  )
 
   it.live("loads inline and file-based commands in config order", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
@@ -467,6 +497,8 @@ describeNative("ConfigCommandPlugin native watcher", () => {
               ShellSelect.node,
             ]),
             [
+              isolatedAncestry,
+              Config.node.replace(Config.configured({ system: false })),
               Location.node.replace(
                 Layer.succeed(
                   Location.Service,

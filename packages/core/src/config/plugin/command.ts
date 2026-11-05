@@ -15,6 +15,7 @@ import { SubagentJob } from "../../session/subagent-job.js"
 import { ShellSelect } from "../../shell/select.js"
 import { FSUtil } from "@opencode/util/fs-util"
 import { ConfigMarkdown } from "../markdown.js"
+import { ConfigDiscovery } from "../discovery.js"
 
 const decodeCommand = Schema.decodeUnknownOption(ConfigCommand.Info)
 
@@ -149,10 +150,11 @@ function isCommandSource(entries: Entry[], file: string) {
 
 function loadDirectory(fs: FSUtil.Interface, directory: string) {
   return Effect.gen(function* () {
+    const implicitSource = yield* ConfigDiscovery.implicitSource
     const files = yield* fs
       .scan("{command,commands}/**/*.md", { cwd: directory, absolute: true, dot: true, symlink: true })
       .pipe(Effect.orElseSucceed(() => [] as string[]))
-    return yield* Effect.forEach(files.toSorted(), (filepath) =>
+    return yield* Effect.forEach(yield* Effect.filter(files.toSorted(), implicitSource), (filepath) =>
       fs.readFileStringSafe(filepath).pipe(
         Effect.map((content) => (content === undefined ? undefined : decode(directory, filepath, content))),
         Effect.orElseSucceed(() => undefined),
