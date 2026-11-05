@@ -77,7 +77,7 @@ const layer = Layer.effect(
     ) {
       const value = input.directory.trim()
       const expanded =
-        value === "~" ? global.home : value.startsWith("~/") ? path.join(global.home, value.slice(2)) : value
+        value === "~" ? global.filesystemHome : value.startsWith("~/") ? path.join(global.filesystemHome, value.slice(2)) : value
       const directory = AbsolutePath.make(path.resolve(session.location.directory, expanded))
       const info = yield* fs.stat(directory).pipe(Effect.orElseSucceed(() => undefined))
       if (!info) return yield* new DestinationNotFoundError({ directory })

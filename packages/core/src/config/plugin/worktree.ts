@@ -25,7 +25,7 @@ export const Plugin = define({
         editor.configure({
           directory: AbsolutePath.make(
             directory.startsWith("~/")
-              ? path.join(global.home, directory.slice(2))
+              ? path.join(global.filesystemHome, directory.slice(2))
               : path.resolve(location.project.canonical, directory),
           ),
         })

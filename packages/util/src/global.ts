@@ -16,6 +16,9 @@ const { data, cache, config, state, tmp } = isolated ?? roots(app)
 const locks = isolated?.locks ?? path.join(state, "locks")
 
 const paths = {
+  get filesystemHome() {
+    return process.env.OPENCODE_TEST_HOME ?? os.homedir()
+  },
   get home() {
     if (isolated) return config
     return process.env.OPENCODE_TEST_HOME ?? os.homedir()
@@ -38,6 +41,7 @@ Flock.setGlobal({ state, locks })
 export class Service extends Context.Service<Service, Interface>()("@opencode/Global") {}
 
 export interface Interface {
+  readonly filesystemHome: string
   readonly home: string
   readonly data: string
   readonly cache: string
@@ -53,6 +57,7 @@ export interface Interface {
 export function make(input: Partial<Interface> = {}): Interface {
   // The acquired service canonicalizes default tmp; use it instead of Path.tmp for path comparisons.
   return {
+    filesystemHome: input.filesystemHome ?? (isolated ? Path.filesystemHome : input.home ?? Path.filesystemHome),
     home: Path.home,
     data: Path.data,
     cache: Path.cache,

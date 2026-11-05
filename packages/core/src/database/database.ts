@@ -6,8 +6,9 @@ import { Context, Effect, Layer, Schema, Semaphore } from "effect"
 import type { SqlClient } from "effect/sql"
 import { Global } from "@opencode/util/global"
 import { closeSync, existsSync, openSync } from "node:fs"
-import { chmod } from "node:fs/promises"
-import { isAbsolute, join } from "path"
+import { chmod, realpath } from "node:fs/promises"
+import { isAbsolute, join, resolve } from "path"
+import { SidecarEnvironment } from "@opencode/util/sidecar-environment"
 import { DatabaseMigration } from "./migration.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 
@@ -30,7 +31,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/st
 // releasing a shared semaphore resumes the waiting object's fiber inside the
 // releasing object's I/O context, where its first storage call is rejected as
 // cross-object I/O.
-const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>) =>
+const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, privateProfile = false) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
@@ -46,7 +47,9 @@ const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>) =>
       // Durable Object SQLite always enforces foreign keys and rejects the pragma.
       if (supportsForeignKeyToggle) yield* db.run("PRAGMA foreign_keys = ON")
       const semaphore = yield* lock
-      yield* semaphore.withPermit(DatabaseMigration.apply(db))
+      yield* semaphore.withPermit(DatabaseMigration.apply(db).pipe(
+        Effect.andThen(privateProfile ? DatabaseMigration.resetPrivateSessionOverrides(db) : Effect.void),
+      ))
 
       return { db }
     }).pipe(Effect.orDie),
@@ -67,15 +70,22 @@ function lockFor(filename: string) {
 export function layer(options: Options = { path: ":memory:" }) {
   return Layer.unwrap(
     Effect.gen(function* () {
-      const provide = (filename: string) =>
-        databaseLayer(filename === ":memory:" ? Semaphore.make(1) : Effect.succeed(lockFor(filename))).pipe(
+      const provide = (filename: string, privateProfile = false) =>
+        databaseLayer(filename === ":memory:" ? Semaphore.make(1) : Effect.succeed(lockFor(filename)), privateProfile).pipe(
           Layer.provide(sqliteLayer({ filename })),
         )
       const filename = options.path ?? ":memory:"
       if (filename === ":memory:") return provide(filename)
       const file = isAbsolute(filename) ? filename : join((yield* Global.Service).data, filename)
       yield* Effect.promise(() => restrictToOwner(file))
-      return provide(file)
+      const isolated = SidecarEnvironment.isolatedPaths()
+      // The trusted launcher isolation context AND its exact database select the reset.
+      // An arbitrary SDK database in the same process is not an OCA private database.
+      const privateProfile = isolated !== undefined
+        && resolve(file) === resolve(join(isolated.data, "opencode-v2.db"))
+      if (privateProfile && (yield* Effect.promise(() => realpath(file))) !== join(yield* Effect.promise(() => realpath(isolated.data)), "opencode-v2.db"))
+        return yield* Effect.die(new Error("The private database must not alias a database outside its isolation data directory"))
+      return provide(file, privateProfile)
     }),
   )
 }

@@ -62,9 +62,9 @@ export const GoogleVertexPlugin = define({
     const gcloud =
       (process.env.CLOUDSDK_CONFIG
         ? process.env.CLOUDSDK_CONFIG === "~"
-          ? Global.Path.home
+          ? Global.Path.filesystemHome
           : process.env.CLOUDSDK_CONFIG.startsWith("~/")
-            ? path.join(Global.Path.home, process.env.CLOUDSDK_CONFIG.slice(2))
+            ? path.join(Global.Path.filesystemHome, process.env.CLOUDSDK_CONFIG.slice(2))
             : process.env.CLOUDSDK_CONFIG
         : undefined) ??
       (process.platform === "win32" && process.env.APPDATA

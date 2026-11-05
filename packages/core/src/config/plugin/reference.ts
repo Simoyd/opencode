@@ -32,7 +32,7 @@ export const Plugin = define({
               ? Reference.LocalSource.make({
                   type: "local",
                   path: AbsolutePath.make(
-                    localPath(directory, global.home, typeof entry === "string" ? entry : entry.path),
+                    localPath(directory, global.filesystemHome, typeof entry === "string" ? entry : entry.path),
                   ),
                   ...(description === undefined ? {} : { description }),
                   ...(hidden === undefined ? {} : { hidden }),

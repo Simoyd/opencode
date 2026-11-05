@@ -61,11 +61,6 @@ export const Rule = Schema.Struct({
   action: Schema.String,
   resource: Schema.String,
   effect: Effect,
-  experimental: Schema.Struct({
-    inherit: Schema.Boolean.pipe(optional).annotate({
-      description: "Experimental: may change without compatibility guarantees. False keeps this rule on its owning session when creating children or forks; omitted or true preserves policy inheritance.",
-    }),
-  }).pipe(optional),
 }).annotate({ identifier: "Permission.Rule" })
 
 export const Ruleset = Schema.Array(Rule).annotate({ identifier: "Permission.Ruleset" })

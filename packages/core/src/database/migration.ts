@@ -147,3 +147,13 @@ export function applyOnly(db: Database, input: Migration[]) {
     }
   })
 }
+
+// Applied by the database bootstrap owner only for the trusted private database,
+// before the service becomes available to recovery, scheduling or admission.
+// Deliberately clears ALL old session overrides, not project grants or history.
+export function resetPrivateSessionOverrides(db: Database) {
+  return applyOnly(db, [{
+    id: "20261104000000_oca_private_session_permission_reset",
+    up: (tx) => Effect.asVoid(tx.run(sql`UPDATE session_v2 SET permission = NULL`)),
+  }])
+}

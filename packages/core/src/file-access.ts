@@ -65,7 +65,7 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/FileAccess") {}
 
 /** Expand a leading ~ and normalize Windows shell paths before lexical resolution. */
-export const resolvePath = (directory: string, input: string, home = Global.Path.home) => {
+export const resolvePath = (directory: string, input: string, home = Global.Path.filesystemHome) => {
   const normalized = FSUtil.windowsPath(input)
   return path.resolve(
     directory,

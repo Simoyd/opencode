@@ -38,7 +38,7 @@ export default Runtime.handler(Commands.commands.mini, (input) =>
         config: {
           update: (update) => runServicePromise(config.update(update)),
         },
-        paths: { home: global.home, state: global.state, log: global.log },
+        paths: { home: global.filesystemHome, state: global.state, log: global.log },
       }),
     )
   }),

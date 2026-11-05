@@ -596,7 +596,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         error: [SessionNotFoundError, ConflictError],
       }).middleware(sessionLocationMiddleware).annotateMerge(OpenApi.annotations({
         identifier: "experimental.session.subagentReply",
-        description: "Experimental: may change without compatibility guarantees. Respond only to a pending request from an active tool in the exact current child invocation, including background invocations. Always grants remain child-session local.",
+        description: "Experimental: may change without compatibility guarantees. Respond only to a pending request from an active tool in the exact current child invocation, including background invocations. Always saves the proposed patterns for the child's native project in its current Location.",
       })),
       HttpApiEndpoint.get("session.transcriptRegion", "/api/experimental/session/:sessionID/transcript/:messageID", {
         params: { sessionID: Session.ID, messageID: SessionMessage.ID },

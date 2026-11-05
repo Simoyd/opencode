@@ -9,7 +9,10 @@ export default Runtime.handler(
   Commands.commands.debug.commands.paths,
   Effect.fn("cli.debug.paths")(function* (input) {
     const global = yield* Global.Service
-    const paths = { ...global, db: databasePath(global.data) }
+    // Public display home is the filesystem home; private discovery anchors stay internal.
+    const paths = { home: global.filesystemHome, data: global.data, config: global.config,
+      cache: global.cache, state: global.state, locks: global.locks, tmp: global.tmp,
+      bin: global.bin, log: global.log, repos: global.repos, db: databasePath(global.data) }
     if (Option.isSome(input.name)) {
       process.stdout.write(paths[input.name.value] + EOL)
       return

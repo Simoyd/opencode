@@ -344,7 +344,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                       <TuiPathsProvider
                         value={{
                           cwd: process.cwd(),
-                          home: global.home,
+                          home: global.filesystemHome,
                           state: global.state,
                           worktree: global.data + "/worktree",
                         }}

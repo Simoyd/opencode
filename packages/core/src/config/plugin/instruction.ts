@@ -3,6 +3,7 @@ export * as ConfigInstructionPlugin from "./instruction.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { SidecarEnvironment } from "@opencode/util/sidecar-environment"
 import { sameDirectory } from "@opencode/util/path"
 import path, { dirname, join } from "path"
 import { Effect, FiberMap, PubSub, Semaphore, Stream } from "effect"
@@ -39,6 +40,9 @@ export const Plugin = define({
       const project = discovery.project && FSUtil.contains(root, start)
       const stop = FSUtil.contains(home, start) ? home : root
       const globalFile = yield* fs.resolve(join(global.config, "AGENTS.md"))
+      const excludedHomeFile = SidecarEnvironment.isolatedRoot()
+        ? yield* fs.resolve(join(global.filesystemHome, "AGENTS.md"))
+        : undefined
       const loaded: { current: Loaded } = { current: { type: "available", files: [] } }
       const configured: { sources: string[]; remote: Map<string, InstructionDiscovery.File> } = {
         sources: [],
@@ -53,7 +57,7 @@ export const Plugin = define({
         ...(project
           ? ancestorDirectories(start, stop)
               .map((directory) => join(directory, "AGENTS.md"))
-              .filter((file) => discovery.global || file !== globalFile)
+              .filter((file) => file !== excludedHomeFile && (discovery.global || file !== globalFile))
           : []),
       ]
       for (const file of new Set(candidates)) {
@@ -87,7 +91,7 @@ export const Plugin = define({
           yield* fs.up({ targets: ["AGENTS.md"], start, stop, type: "file" }),
           fs.resolve,
         )
-        const discovered = new Set(walked.filter((file) => discovery.global || file !== globalFile))
+        const discovered = new Set(walked.filter((file) => file !== excludedHomeFile && (discovery.global || file !== globalFile)))
         const files = yield* Effect.forEach(discovered, read, { concurrency: "unbounded" })
         if (files.some((file) => file === undefined)) return Instructions.unavailable
         return files.filter((file) => file instanceof InstructionDiscovery.File)
@@ -96,7 +100,7 @@ export const Plugin = define({
       // Relative patterns search upward from the location to the project root. Without
       // project discovery they resolve against the global config directory instead.
       const match = Effect.fn("ConfigInstructionPlugin.match")(function* (source: string) {
-        const expanded = source.startsWith("~/") ? path.join(global.home, source.slice(2)) : source
+        const expanded = source.startsWith("~/") ? path.join(global.filesystemHome, source.slice(2)) : source
         const options = { absolute: true, include: "file", dot: true } as const
         if (path.isAbsolute(expanded)) {
           // Keep literal directories working as before. When no literal parent exists, treat

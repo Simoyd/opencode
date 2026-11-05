@@ -3725,6 +3725,73 @@
         }
       }
     },
+    "/api/experimental/session/{sessionID}/background": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.backgroundActivity",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Session.Background.View"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Atomic body-free background jobs until notification admission and exact active child invocations, independent of transcript windows. Subscribe before reading; reread serially after session.background.changed and relevant parent/child session events, and after reconnect. Completion IDs correlate with native inbox items; admitted notices remain there until delivery."
+      }
+    },
     "/api/experimental/session/{sessionID}/subagent/{messageID}/{toolCallID}": {
       "get": {
         "tags": ["session"],
@@ -3898,7 +3965,7 @@
             }
           }
         },
-        "description": "Experimental: may change without compatibility guarantees. Respond only to a pending request in the exact current foreground invocation. Always grants remain child-session local.",
+        "description": "Experimental: may change without compatibility guarantees. Respond only to a pending request from an active tool in the exact current child invocation, including background invocations. Always saves the proposed patterns for the child's native project in its current Location.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -11347,6 +11414,7 @@
                     "provider.updated",
                     "model.updated",
                     "agent.updated",
+                    "session.background.changed",
                     "session.created",
                     "session.agent.selected",
                     "session.model.selected",
@@ -11462,6 +11530,7 @@
                           "provider.updated",
                           "model.updated",
                           "agent.updated",
+                          "session.background.changed",
                           "session.created",
                           "session.agent.selected",
                           "session.model.selected",
@@ -15238,6 +15307,17 @@
                       "properties": {
                         "output": {
                           "type": "string"
+                        },
+                        "experimental": {
+                          "type": "object",
+                          "properties": {
+                            "bytes": {
+                              "type": "string",
+                              "description": "Base64-encoded raw output bytes for this page. Decode incrementally across pages."
+                            }
+                          },
+                          "required": ["bytes"],
+                          "additionalProperties": false
                         },
                         "cursor": {
                           "type": "integer",
@@ -21739,15 +21819,6 @@
           },
           "effect": {
             "$ref": "#/components/schemas/Permission.Effect"
-          },
-          "experimental": {
-            "type": "object",
-            "properties": {
-              "inherit": {
-                "type": "boolean"
-              }
-            },
-            "additionalProperties": false
           }
         },
         "required": ["action", "resource", "effect"],
@@ -23612,6 +23683,167 @@
         "required": ["_tag", "message"],
         "additionalProperties": false
       },
+      "Session.Background.Job": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "notificationID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "completionID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["shell", "subagent", "image"]
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["running", "completed", "error", "cancelled"]
+          },
+          "taskStatus": {
+            "type": "string",
+            "enum": ["compacted"]
+          },
+          "started": {
+            "type": "number"
+          },
+          "completed": {
+            "type": "number"
+          },
+          "shell": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "location": {
+                "$ref": "#/components/schemas/Location.PublicRef"
+              }
+            },
+            "required": ["id"],
+            "additionalProperties": false
+          },
+          "origin": {
+            "$ref": "#/components/schemas/Session.Subagent.Origin"
+          }
+        },
+        "required": ["id", "notificationID", "completionID", "kind", "status", "started"],
+        "additionalProperties": false
+      },
+      "Session.Background.Subagent": {
+        "type": "object",
+        "properties": {
+          "origin": {
+            "$ref": "#/components/schemas/Session.Subagent.Origin"
+          },
+          "through": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "routing": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "running", "completed", "compacted", "error", "interrupted", "superseded"]
+          },
+          "started": {
+            "type": "number"
+          },
+          "completed": {
+            "type": "number"
+          },
+          "messageCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "partCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "toolCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "messageID": {
+                  "$ref": "#/components/schemas/Session.Message.ID"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": ["messageID", "id", "name", "status"],
+              "additionalProperties": false
+            }
+          },
+          "retry": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "origin",
+          "through",
+          "current",
+          "routing",
+          "status",
+          "messageCount",
+          "partCount",
+          "toolCount",
+          "tools"
+        ],
+        "additionalProperties": false
+      },
+      "Session.Background.View": {
+        "type": "object",
+        "properties": {
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "jobs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Session.Background.Job"
+            }
+          },
+          "subagents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Session.Background.Subagent"
+            }
+          }
+        },
+        "required": ["sessionID", "jobs", "subagents"],
+        "additionalProperties": false
+      },
       "Session.ContextInput.Staged": {
         "type": "object",
         "properties": {
@@ -24699,6 +24931,17 @@
             "properties": {
               "output": {
                 "type": "string"
+              },
+              "experimental": {
+                "type": "object",
+                "properties": {
+                  "bytes": {
+                    "type": "string",
+                    "description": "Base64-encoded raw output bytes for this page. Decode incrementally across pages."
+                  }
+                },
+                "required": ["bytes"],
+                "additionalProperties": false
               },
               "cursor": {
                 "type": "integer",

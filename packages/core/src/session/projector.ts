@@ -168,7 +168,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
       agent: parent.agent,
       model: parent.model,
       metadata: parent.metadata,
-      permission: parent.permission?.filter((rule) => rule.experimental?.inherit !== false),
+      permission: parent.permission,
       version: parent.version,
       cost: 0,
       tokens_input: 0,

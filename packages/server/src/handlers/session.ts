@@ -107,14 +107,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               // undefined, whereas HTTP necessarily omits them.
               || !Schema.toEquivalence(Permission.Request)(
                 Schema.decodeUnknownSync(Schema.fromJsonString(Permission.Request))(JSON.stringify(request)), interaction.request)) return yield* conflict()
-            // Never use native project-wide 'always' for parent-routed session approvals.
-            if (interaction.decision === "always") {
-              yield* session.setPermissions({ sessionID: child.id, permissions: [
-                ...(child.permissions ?? []),
-                ...(request.save ?? request.resources).map((resource) => ({ action: request.action, resource, effect: "allow" as const, experimental: { inherit: false } })),
-              ] }).pipe(Effect.mapError(conflict))
-            }
-            yield* permissions.reply({ requestID: interaction.id, reply: interaction.decision === "reject" ? "reject" : "once", message: interaction.message })
+            yield* permissions.reply({ requestID: interaction.id, reply: interaction.decision, message: interaction.message })
               .pipe(Effect.mapError(conflict))
             return HttpApiSchema.NoContent.make()
           }

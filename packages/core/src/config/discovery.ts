@@ -5,6 +5,7 @@ import path from "path"
 import { Effect } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { SidecarEnvironment } from "@opencode/util/sidecar-environment"
 import { Location } from "../location.js"
 import { AbsolutePath } from "../schema.js"
 import type { Options } from "../config.js"
@@ -94,12 +95,20 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
   )
 
   const globalEnabled = options?.global !== false
+  // Private discovery must not regain real-home globals through an ancestor or symlink.
+  const excluded = SidecarEnvironment.isolatedRoot()
+    ? yield* Effect.forEach(
+        [".agents", ".claude", ".opencode", ".config/opencode", ...names].map((name) => path.join(global.filesystemHome, name)),
+        (item) => fs.resolve(item),
+      )
+    : []
   const globalFiles = yield* Effect.forEach(
     configDirectories.flatMap((directory) => names.map((name) => path.join(directory, name))),
     (file) => fs.resolve(file),
   )
   // Global sources must not re-enter through the project walk.
   const visible = discovered
+    .filter(({ resolved }) => !excluded.some((root) => resolved === root || resolved.startsWith(root + path.sep)))
     .filter(({ resolved }) =>
       globalEnabled
         ? !globalRoots.includes(resolved) && !globalFiles.includes(resolved)
