@@ -9,7 +9,6 @@ import { Skill } from "@opencode/core/skill"
 import { SkillDiscovery } from "@opencode/core/skill/discovery"
 import { ConfigAgentPlugin } from "@opencode/core/config/plugin/agent"
 import { ConfigSkillPlugin } from "@opencode/core/config/plugin/skill"
-import { ConfigCompatibilityPlugin } from "@opencode/core/config/plugin/compatibility"
 import { ConfigPluginSource } from "@opencode/core/config/plugin/source"
 import { Bus } from "@opencode/core/bus"
 import { Event } from "@opencode/schema/config"
@@ -110,7 +109,7 @@ for (const mode of ["private", "explicit", "ordinary"] as const) {
           })
           yield* ConfigAgentPlugin.Plugin.effect(pluginHost)
           yield* ConfigSkillPlugin.Plugin.effect(pluginHost)
-          yield* ConfigCompatibilityPlugin.Plugin.effect(pluginHost)
+          yield* ConfigSkillPlugin.CompatibilityPlugin.effect(pluginHost)
           const plugins = yield* ConfigPluginSource.Service
           const operations = yield* plugins.operations()
           expect(operations.some((item) => item.target === path.join(root, "plugins/local.js"))).toBe(true)

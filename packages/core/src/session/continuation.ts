@@ -1,6 +1,6 @@
 export * as SessionContinuation from "./continuation.js"
 
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { Effect } from "effect"
 import type { Database } from "../database/database.js"
 import type { SessionSchema } from "./schema.js"
@@ -26,6 +26,6 @@ export const update = Effect.fn("SessionContinuation.update")(function* (
   db: Database.Interface["db"], sessionID: SessionSchema.ID, change: (state: State) => State,
 ) {
   const state = yield* read(db, sessionID)
-  yield* db.update(SessionTable).set({ continuation: change(state) }).where(eq(SessionTable.id, sessionID))
+  yield* db.update(SessionTable).set({ continuation: change(state), time_updated: sql`${SessionTable.time_updated}` }).where(eq(SessionTable.id, sessionID))
     .run().pipe(Effect.orDie)
 })

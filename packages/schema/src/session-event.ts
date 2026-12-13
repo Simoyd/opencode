@@ -164,7 +164,7 @@ export const UsageRecorded = Event.durable({
   ...options,
   schema: {
     ...Base,
-    source: Schema.Literals(["title", "compaction"]),
+    source: Schema.Literals(["title", "compaction", "generate"]),
     cost: Money.USD,
     tokens: TokenUsage.Info,
   },
@@ -247,28 +247,39 @@ export type InboxDeliveryChanged = typeof InboxDeliveryChanged.Type
 
 // Staging contains private provider text and is deliberately absent from the public manifest/log.
 export const ContextStaged = Event.durable({
-  type: "session.context.staged", ...options, schema: { ...Base, item: SessionContextInput.Staged },
+  type: "session.context.staged",
+  ...options,
+  schema: { ...Base, item: SessionContextInput.Staged },
 })
 export const ContextCleared = Event.durable({
-  type: "session.context.cleared", ...options, schema: { ...Base, id: Schema.String.pipe(optional) },
+  type: "session.context.cleared",
+  ...options,
+  schema: { ...Base, id: Schema.String.pipe(optional) },
 })
 export const ContextConsumed = Event.durable({
-  type: "session.context.consumed", ...options,
+  type: "session.context.consumed",
+  ...options,
   schema: { ...Base, ids: Schema.Array(Schema.String), assistantMessageID: SessionMessage.ID },
 })
 export const ContextStatus = Event.ephemeral({
-  type: "session.context.status", schema: { ...Base, status: SessionContextInput.Status },
+  type: "session.context.status",
+  schema: { ...Base, status: SessionContextInput.Status },
 })
 export const VisibleContextAppended = Event.durable({
-  type: "session.context.visible", ...options, schema: { ...Base, ...SessionContextInput.Visible.fields },
+  type: "session.context.visible",
+  ...options,
+  schema: { ...Base, ...SessionContextInput.Visible.fields },
 })
 
 export namespace Execution {
   export const Started = Event.durable({ type: "session.execution.started", ...options, schema: Base })
   export type Started = typeof Started.Type
 
-  export const Succeeded = Event.durable({ type: "session.execution.succeeded", ...options,
-    schema: { ...Base, reason: Schema.Literal("compaction").pipe(optional) } })
+  export const Succeeded = Event.durable({
+    type: "session.execution.succeeded",
+    ...options,
+    schema: { ...Base, reason: Schema.Literal("compaction").pipe(optional) },
+  })
   export type Succeeded = typeof Succeeded.Type
 
   export const Failed = Event.durable({
@@ -368,6 +379,17 @@ export namespace Step {
     },
   })
   export type Started = typeof Started.Type
+
+  /** Records when the provider streamed the first output token, before the rest of the response. */
+  export const FirstToken = Event.durable({
+    type: "session.step.first-token",
+    ...options,
+    schema: {
+      ...Base,
+      assistantMessageID: SessionMessage.ID,
+    },
+  })
+  export type FirstToken = typeof FirstToken.Type
 
   /** Records the provider response-body boundary independently of tool settlement. */
   export const Streamed = Event.durable({
@@ -551,6 +573,19 @@ export namespace Tool {
     schema: { ...ToolBase, experimental: Schema.Struct({ subagent: SessionSubagent.Origin }) },
   })
   export type SubagentBound = typeof SubagentBound.Type
+  /**
+   * A durable execute's data, saved as soon as its start returns. A restarted server waits on it and takes the call
+   * over as a background job.
+   */
+  export const Durable = Event.durable({
+    type: "session.tool.durable",
+    ...options,
+    schema: {
+      ...ToolBase,
+      data: Schema.Json,
+    },
+  })
+  export type Durable = typeof Durable.Type
 
   /** Live replacement metadata for a running tool. */
   export const Progress = Event.ephemeral({
@@ -611,7 +646,10 @@ export const RetryScheduled = Event.durable({
     attempt: PositiveInt,
     at: NonNegativeInt,
     error: SessionError.Error,
-    experimental: Schema.Struct({ budget: PositiveInt }).pipe(optional),
+    experimental: Schema.Struct({
+      budget: PositiveInt.pipe(optional),
+      windowMs: NonNegativeInt.pipe(optional),
+    }).pipe(optional),
   },
 })
 export type RetryScheduled = typeof RetryScheduled.Type
@@ -738,6 +776,7 @@ export const Definitions = Event.inventory(
   Shell.Started,
   Shell.Ended,
   Step.Started,
+  Step.FirstToken,
   Step.Streamed,
   Step.Ended,
   Step.Failed,
@@ -752,6 +791,7 @@ export const Definitions = Event.inventory(
   Tool.Input.Ended,
   Tool.Called,
   Tool.SubagentBound,
+  Tool.Durable,
   Tool.Progress,
   Tool.Success,
   Tool.Failed,
@@ -783,8 +823,10 @@ export const Durable = Schema.Union(DurableDefinitions, { mode: "oneOf" })
 export type DurableEvent = typeof Durable.Type
 
 /** Public log reads exclude private staged provider text as well as the live event feed. */
-export const Log = Schema.Union(DurableDefinitions.filter((definition) => definition.type !== ContextStaged.type), { mode: "oneOf" })
-  .annotate({ identifier: "Session.Event.Log" })
+export const Log = Schema.Union(
+  DurableDefinitions.filter((definition) => definition.type !== ContextStaged.type),
+  { mode: "oneOf" },
+).annotate({ identifier: "Session.Event.Log" })
 export type LogEvent = typeof Log.Type
 
 export const All = Schema.Union([Durable, ...EphemeralDefinitions], { mode: "oneOf" }).pipe(

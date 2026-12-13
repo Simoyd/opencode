@@ -4,15 +4,20 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { SidecarEnvironment } from "@opencode/util/sidecar-environment"
-import { sameDirectory } from "@opencode/util/path"
-import path, { dirname, join } from "path"
-import { Effect, FiberMap, PubSub, Semaphore, Stream } from "effect"
+import { containsDirectory } from "@opencode/util/path"
+import path from "path"
+import { Effect, FiberMap, PlatformError, PubSub, Result, Semaphore, Stream } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
 import { Config } from "../../config.js"
+import { Environment } from "../../environment/index.js"
 import { Watcher } from "../../filesystem/watcher.js"
 import { InstructionDiscovery } from "../../instruction-discovery.js"
 import { Instructions } from "../../instructions/index.js"
 import { Location } from "../../location.js"
+import { SessionInstructions } from "../../session/instructions.js"
+import { ConfigDiscovery } from "../discovery.js"
+
+const decoder = new TextDecoder()
 
 type Loaded =
   | { readonly type: "available"; readonly files: InstructionDiscovery.File[] }
@@ -26,6 +31,7 @@ export const Plugin = define({
     // entries are explicit requests, not discovery.
     yield* Effect.gen(function* () {
       const config = yield* Config.Service
+      const environment = yield* Environment.Service
       const fs = yield* FSUtil.Service
       const global = yield* Global.Service
       const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
@@ -34,15 +40,46 @@ export const Plugin = define({
       const changes = yield* PubSub.sliding<string>(1)
       const watches = yield* FiberMap.make<string>()
       const lock = Semaphore.makeUnsafe(1)
-      const start = yield* fs.resolve(location.directory)
-      const root = yield* fs.resolve(location.project.directory)
-      const home = yield* fs.resolve(global.home)
-      const project = discovery.project && FSUtil.contains(root, start)
-      const stop = FSUtil.contains(home, start) ? home : root
-      const globalFile = yield* fs.resolve(join(global.config, "AGENTS.md"))
-      const excludedHomeFile = SidecarEnvironment.isolatedRoot()
-        ? yield* fs.resolve(join(global.filesystemHome, "AGENTS.md"))
-        : undefined
+      const rules = environment.path
+      const start = environment.local ? yield* fs.resolve(location.directory) : location.directory
+      const root = environment.local ? yield* fs.resolve(location.project.directory) : location.project.directory
+      const home = environment.available ? yield* fs.resolve(global.home) : undefined
+      // Non-local locations (remote workspaces, bare workerd) skip the eager project walk and host
+      // watchers here; SessionCwdInstructions loads remote workspace instructions lazily per step.
+      const project = environment.local && discovery.project && containsDirectory(root, start)
+      const stop = home !== undefined && containsDirectory(home, start) ? home : root
+      const names = InstructionDiscovery.filenames(discovery)
+      const implicitSource = yield* ConfigDiscovery.implicitSource
+      const excludedHomeFiles =
+        SidecarEnvironment.isolatedRoot() && environment.local
+          ? yield* Effect.forEach(names, (name) => fs.resolve(path.join(global.filesystemHome, name)))
+          : []
+      const allowed = (file: string) =>
+        excludedHomeFiles.length > 0
+          ? Effect.all([implicitSource(file), fs.resolve(file)]).pipe(
+              Effect.map(([allowed, resolved]) => allowed && !excludedHomeFiles.includes(resolved)),
+            )
+          : Effect.succeed(true)
+      // ~/.claude/CLAUDE.md stands in for the global AGENTS.md when it is missing.
+      const globalFiles = yield* Effect.filter(
+        home !== undefined
+          ? [
+              yield* fs.resolve(path.join(global.config, "AGENTS.md")),
+              ...(discovery.claude ? [yield* fs.resolve(path.join(home, ".claude", "CLAUDE.md"))] : []),
+            ]
+          : [],
+        allowed,
+      )
+      const projectFiles = project
+        ? SessionInstructions.ancestors(start, stop, rules).flatMap((directory) =>
+            names.map((name) => rules.join(directory, name)),
+          )
+        : []
+      const exclusions = () =>
+        Effect.filter(projectFiles, (file) => allowed(file).pipe(Effect.map((allowed) => !allowed))).pipe(
+          Effect.map((files) => new Set([...(!discovery.global ? globalFiles : []), ...files])),
+        )
+      const excludedFiles = yield* exclusions()
       const loaded: { current: Loaded } = { current: { type: "available", files: [] } }
       const configured: { sources: string[]; remote: Map<string, InstructionDiscovery.File> } = {
         sources: [],
@@ -52,49 +89,40 @@ export const Plugin = define({
       const publish = (update: Watcher.Update) => PubSub.publish(changes, update.path).pipe(Effect.asVoid)
       // The ancestor walk can reach the global file when the location sits
       // beneath the global config dir; global: false excludes it there too.
-      const candidates = [
-        ...(discovery.global ? [globalFile] : []),
-        ...(project
-          ? ancestorDirectories(start, stop)
-              .map((directory) => join(directory, "AGENTS.md"))
-              .filter((file) => file !== excludedHomeFile && (discovery.global || file !== globalFile))
-          : []),
-      ]
+      const candidates = environment.local
+        ? [
+            ...(discovery.global ? globalFiles : []),
+            ...projectFiles.filter((file) => !excludedFiles.has(file)),
+          ]
+        : []
       for (const file of new Set(candidates)) {
         const updates = yield* watcher.subscribe({ path: file, type: "file" })
         yield* updates.pipe(Stream.runForEach(publish), Effect.forkScoped({ startImmediately: true }))
       }
 
-      // A missing file may be mid-save and is transient; a denied file (e.g. outside a sandbox grant) stays absent.
-      const read = Effect.fn("ConfigInstructionPlugin.read")(function* (filepath: string) {
-        return yield* fs.readFileString(filepath).pipe(
-          Effect.map((content) => new InstructionDiscovery.File({ path: filepath, content })),
-          Effect.catchIf(
-            (error) => error.reason._tag === "NotFound" || FSUtil.isAccessDenied(error),
-            (error) =>
-              Effect.logDebug("instruction file skipped", { path: filepath, reason: error.reason._tag }).pipe(
-                Effect.as(error.reason._tag === "NotFound" ? undefined : ("denied" as const)),
-              ),
-          ),
-        )
-      })
+      // Host-local global and configured files live on this server, never inside a remote workspace sandbox.
+      const readHost = (filepath: string) =>
+        environment.local ? SessionInstructions.readFile(environment, filepath) : readHostFile(fs, filepath)
 
       const globalSource = Effect.fn("ConfigInstructionPlugin.globalSource")(function* () {
-        if (!discovery.global || !(yield* fs.isFile(globalFile))) return []
-        const file = yield* read(globalFile)
-        return file instanceof InstructionDiscovery.File ? [file] : []
+        if (!discovery.global || globalFiles.length === 0) return []
+        const outcomes = yield* Effect.forEach(yield* Effect.filter(globalFiles, allowed), readHost, {
+          concurrency: "unbounded",
+        })
+        const found = outcomes.find((outcome) => outcome !== undefined)
+        return found instanceof InstructionDiscovery.File ? [found] : found === undefined ? [] : found
       })
 
       const projectSource = Effect.fn("ConfigInstructionPlugin.projectSource")(function* () {
         if (!project) return []
-        const walked = yield* Effect.forEach(
-          yield* fs.up({ targets: ["AGENTS.md"], start, stop, type: "file" }),
-          fs.resolve,
-        )
-        const discovered = new Set(walked.filter((file) => file !== excludedHomeFile && (discovery.global || file !== globalFile)))
-        const files = yield* Effect.forEach(discovered, read, { concurrency: "unbounded" })
-        if (files.some((file) => file === undefined)) return Instructions.unavailable
-        return files.filter((file) => file instanceof InstructionDiscovery.File)
+        const discovered = yield* SessionInstructions.discoverUp({
+          environment,
+          start,
+          stop,
+          names,
+          exclude: yield* exclusions(),
+        })
+        return discovered.unavailable ? Instructions.unavailable : discovered.files
       })
 
       // Relative patterns search upward from the location to the project root. Without
@@ -124,21 +152,28 @@ export const Plugin = define({
       const configuredSource = Effect.fn("ConfigInstructionPlugin.configuredSource")(function* () {
         const files: InstructionDiscovery.File[] = []
         const watched = new Set<string>()
+        let unavailable = false
         for (const source of configured.sources) {
           if (isUrl(source)) {
             const file = configured.remote.get(source)
             if (file) files.push(file)
             continue
           }
+          if (!environment.available) continue
           for (const item of (yield* match(source)).toSorted()) {
             const resolved = yield* fs.resolve(item)
             if (watched.has(resolved)) continue
             watched.add(resolved)
-            const file = yield* read(resolved)
-            if (file instanceof InstructionDiscovery.File) files.push(file)
+            const found = yield* readHost(resolved)
+            if (found === Instructions.unavailable) {
+              unavailable = true
+              continue
+            }
+            if (found instanceof InstructionDiscovery.File) files.push(found)
           }
         }
-        for (const [key] of Array.from(watches)) if (!watched.has(key)) yield* FiberMap.remove(watches, key)
+        if (!environment.local) return unavailable ? Instructions.unavailable : files
+        for (const entry of Array.from(watches)) if (!watched.has(entry[0])) yield* FiberMap.remove(watches, entry[0])
         for (const file of watched) {
           const updates = yield* watcher.subscribe({ path: file, type: "file" })
           yield* FiberMap.run(watches, file, updates.pipe(Stream.runForEach(publish)), {
@@ -146,7 +181,7 @@ export const Plugin = define({
             startImmediately: true,
           })
         }
-        return files
+        return unavailable ? Instructions.unavailable : files
       })
 
       // Remote instructions are fetched only when config loads, not on every file rescan.
@@ -245,12 +280,30 @@ export const Plugin = define({
   }),
 })
 
-// `start` keeps the client's spelling while `stop` may come from git, so a Windows drive
-// letter can differ only in case (`c:\repo` vs `C:\repo`). Compare the way FSUtil.contains
-// admitted `start` beneath `stop`, or the walk passes `stop` and recurses at the drive root.
-function ancestorDirectories(start: string, stop: string): string[] {
-  if (sameDirectory(start, stop)) return [start]
-  return [start, ...ancestorDirectories(dirname(start), stop)]
+const readHostFile = Effect.fn("ConfigInstructionPlugin.readHostFile")(function* (
+  fs: FSUtil.Interface,
+  filepath: string,
+) {
+  const info = yield* Effect.result(fs.stat(filepath))
+  if (Result.isFailure(info)) return isMissingOrDenied(info.failure) ? undefined : Instructions.unavailable
+  if (info.success.type !== "File" || info.success.size > BigInt(SessionInstructions.MAX_BYTES)) return undefined
+  const bytes = yield* Effect.result(
+    Stream.mkUint8Array(fs.stream(filepath, { bytesToRead: SessionInstructions.MAX_BYTES + 1 })),
+  )
+  if (Result.isFailure(bytes)) return isMissingOrDenied(bytes.failure) ? undefined : Instructions.unavailable
+  if (bytes.success.byteLength > SessionInstructions.MAX_BYTES) return undefined
+  return new InstructionDiscovery.File({ path: filepath, content: decoder.decode(bytes.success) })
+})
+
+function isMissingOrDenied(error: PlatformError.PlatformError) {
+  if (error.reason._tag === "NotFound" || FSUtil.isAccessDenied(error)) return true
+  const cause = error.reason.cause
+  return (
+    cause !== null &&
+    typeof cause === "object" &&
+    "code" in cause &&
+    (cause.code === "ENOTDIR" || cause.code === "EISDIR")
+  )
 }
 
 function isUrl(source: string) {

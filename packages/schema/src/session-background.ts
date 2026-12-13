@@ -8,15 +8,16 @@ import { Location } from "./location.js"
 import { optional } from "./schema.js"
 
 /** No transcript, result, error, or shell output bodies. Fetch exact receipts/output separately. */
-export const Subagent = Schema.Struct(Struct.omit(SessionSubagent.Receipt.fields, ["output"]))
-  .annotate({ identifier: "Session.Background.Subagent" })
+export const Subagent = Schema.Struct(Struct.omit(SessionSubagent.Receipt.fields, ["output"])).annotate({
+  identifier: "Session.Background.Subagent",
+})
 export interface Subagent extends Schema.Schema.Type<typeof Subagent> {}
 
 export const Job = Schema.Struct({
   id: Schema.String,
   notificationID: SessionMessage.ID,
   completionID: SessionMessage.ID,
-  kind: Schema.Literals(["shell", "subagent", "image"]),
+  kind: Schema.Literals(["shell", "subagent", "image", "video", "codemode"]),
   title: Schema.String.pipe(optional),
   status: Schema.Literals(["running", "completed", "error", "cancelled"]),
   taskStatus: Schema.Literal("compacted").pipe(optional),

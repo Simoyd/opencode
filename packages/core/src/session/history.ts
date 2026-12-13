@@ -1,9 +1,11 @@
 import { and, asc, desc, eq, gt, gte, inArray, lt, lte, or, sql } from "drizzle-orm"
 import { Message } from "@opencode/ai/effect"
-import { DateTime, Effect, Option, Schema, Struct } from "effect"
+import { DateTime, Effect, Option, Schema, SchemaGetter, Struct } from "effect"
 import type { Model } from "@opencode/schema/model"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
+import { isRecord } from "@opencode/util/record"
 import { Database } from "../database/database.js"
+import { DatabaseBatch } from "../database/batch.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import type { SessionSchema } from "./schema.js"
@@ -31,7 +33,6 @@ const decodeStoredUser = Schema.decodeUnknownEffect(SessionStored.User)
 const decodeMedia = Schema.decodeUnknownEffect(SessionMessage.MediaInfo)
 const decodePartSync = Schema.decodeUnknownSync(SessionMessage.AssistantContent)
 export const encodePart = Schema.encodeSync(SessionMessage.AssistantContent)
-const PartQueryBatchSize = 500
 
 /**
  * Which completed compactions bound a history read. Local summaries always do. Native
@@ -46,10 +47,37 @@ export const isNativeCompaction = (
 ): message is SessionMessage.CompactionCompleted & { readonly native: { readonly messages: unknown } } =>
   message.type === "compaction" && message.status === "completed" && message.native?.messages !== undefined
 
-/** A native compaction's window: canonical AI messages, stored as JSON. */
-export const NativeWindow = Schema.toCodecJson(Schema.Array(Message))
+/**
+ * A native compaction's window: canonical AI messages, stored as JSON. Windows stored before `@opencode/ai` named
+ * provider metadata `native` keep it as `providerMetadata`, so it moves before decoding; stored rows stay as written.
+ */
+export const NativeWindow = Schema.Unknown.pipe(
+  Schema.decodeTo(Schema.Unknown, {
+    decode: SchemaGetter.transform((messages) => (Array.isArray(messages) ? messages.map(upgradeMessage) : messages)),
+    encode: SchemaGetter.passthrough({ strict: false }),
+  }),
+  Schema.decodeTo(Schema.toCodecJson(Schema.Array(Message))),
+)
 const decodeNativeWindow = Schema.decodeUnknownOption(NativeWindow)
 const decodesWindow = (messages: unknown) => Option.isSome(decodeNativeWindow(messages))
+
+function upgradeMessage(message: unknown) {
+  if (!isRecord(message) || !Array.isArray(message.content)) return message
+  return { ...renameMetadata(message), content: message.content.map(upgradePart) }
+}
+
+function upgradePart(part: unknown) {
+  if (!isRecord(part)) return part
+  const renamed = renameMetadata(part)
+  return part.type === "media" && isRecord(part.media) ? { ...renamed, media: renameMetadata(part.media) } : renamed
+}
+
+// The current name wins when a value carries both.
+function renameMetadata(value: Record<string, unknown>) {
+  if (!("providerMetadata" in value)) return value
+  const { providerMetadata, ...rest } = value
+  return "native" in rest ? rest : { ...rest, native: providerMetadata }
+}
 
 // Like other native data, a window only replays on the model that made it. One that no longer decodes, for example
 // a malformed one from a compaction hook, is skipped the same way instead of failing the session.
@@ -96,12 +124,11 @@ const latestCompaction = Effect.fnUntraced(function* (
     .pipe(Effect.orDie)
 })
 
-export const hasInlineContent = (data: typeof SessionMessageTable.$inferSelect.data): boolean =>
-  "content" in data && Array.isArray(data.content) && data.content.length > 0
-
 /**
  * Puts each assistant row's `session_part` rows into its `data.content`, in ordinal order. Rows without parts keep
- * their inline content, so legacy rows read unchanged. Runs before blob hydration so media in parts restores too.
+ * their inline content, so legacy rows read unchanged. A row an older build wrote inline content to after its parts
+ * were split reads as the parts followed by that content, the order the projector moves them in. Runs before blob
+ * hydration so media in parts restores too.
  */
 export const withParts = Effect.fnUntraced(function* (
   db: DatabaseService,
@@ -110,11 +137,11 @@ export const withParts = Effect.fnUntraced(function* (
   const assistantIDs = rows.flatMap((row) => (row.type === "assistant" ? [row.id] : []))
   if (assistantIDs.length === 0) return rows
   const partsByMessage = new Map<SessionMessage.ID, Array<(typeof SessionPartTable.$inferSelect)["data"]>>()
-  for (let index = 0; index < assistantIDs.length; index += PartQueryBatchSize) {
+  for (const ids of DatabaseBatch.batches(assistantIDs, 1)) {
     const partRows = yield* db
       .select()
       .from(SessionPartTable)
-      .where(inArray(SessionPartTable.message_id, assistantIDs.slice(index, index + PartQueryBatchSize)))
+      .where(inArray(SessionPartTable.message_id, ids))
       .orderBy(asc(SessionPartTable.message_id), asc(SessionPartTable.ordinal))
       .all()
       .pipe(Effect.orDie)
@@ -127,7 +154,9 @@ export const withParts = Effect.fnUntraced(function* (
   if (partsByMessage.size === 0) return rows
   return rows.map((row) => {
     const parts = partsByMessage.get(row.id)
-    return parts && "content" in row.data ? { ...row, data: { ...row.data, content: parts } } : row
+    if (!parts) return row
+    const inline = "content" in row.data ? row.data.content : undefined
+    return { ...row, data: { ...row.data, content: Array.isArray(inline) ? [...parts, ...inline] : parts } }
   })
 })
 
@@ -166,6 +195,15 @@ export const decodeMessageRows = Effect.fnUntraced(function* (
   return yield* Effect.forEach(yield* SessionBlob.hydrate(db, yield* withParts(db, rows)), decodeMessageRow, {
     concurrency: 1,
   })
+})
+
+/** {@link decodeMessageRows} for one row. */
+export const loadMessageRow = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  row: typeof SessionMessageTable.$inferSelect,
+) {
+  const [hydrated = row] = yield* SessionBlob.hydrate(db, yield* withParts(db, [row]))
+  return yield* decodeMessageRow(hydrated)
 })
 
 /** Decodes rows for clients that fetch media themselves, so files stored in `blob` stay `media:` refs. */
@@ -225,10 +263,15 @@ const messageEntries = Effect.fnUntraced(function* (
   // epoch: the baseline supersedes the chronological updates before it. Forks seed their baseline
   // at sequence 0 but retain parent sequences, so the copied checkpoint still retires them.
   const native = entries.findLast((entry) => isNativeCompaction(entry.message))
+  // The instruction baseline covers every update before its epoch. A committed revert that removes an
+  // update clears the state, so the next baseline is rendered fresh and covers every surviving update.
+  const epoch = (yield* InstructionState.epochStart(db, sessionID)) ?? Number.POSITIVE_INFINITY
   // Skipped native checkpoints are not textual summaries. Their original transcript remains available.
   return entries.filter(
     (entry) =>
-      !(entry.message.type === "system" && native && entry.seq < native.seq) && replayable(entry.message, boundary),
+      !(entry.message.type === "system" && native && entry.seq < native.seq) &&
+      !(entry.message.type === "system" && entry.message.metadata?.notice === "instructions" && entry.seq < epoch) &&
+      replayable(entry.message, boundary),
   )
 })
 
@@ -352,6 +395,32 @@ export const synthetics = Effect.fn("SessionHistory.synthetics")(function* (
   return yield* Effect.forEach(rows, decodeMessageRow, { concurrency: 1 })
 })
 
+/**
+ * The unfinished assistant messages `load(db, sessionID, "latest")` would return, read without the rest of the
+ * transcript. Only these can hold a tool call that is still streaming or running.
+ */
+export const incompleteAssistants = Effect.fn("SessionHistory.incompleteAssistants")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+) {
+  const compaction = yield* latestCompaction(db, sessionID, "latest")
+  const rows = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        eq(SessionMessageTable.type, "assistant"),
+        sql`json_extract(${SessionMessageTable.data}, '$.time.completed') is null`,
+        compaction ? gte(SessionMessageTable.seq, compaction.seq) : undefined,
+      ),
+    )
+    .orderBy(asc(SessionMessageTable.seq))
+    .all()
+    .pipe(Effect.orDie)
+  return yield* decodeMessageRows(db, rows)
+})
+
 /** The id and text of the session's first user message. */
 export const firstUserMessage = Effect.fn("SessionHistory.firstUserMessage")(function* (
   db: DatabaseService,
@@ -365,6 +434,7 @@ export const firstUserMessage = Effect.fn("SessionHistory.firstUserMessage")(fun
     .from(SessionMessageTable)
     .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "user")))
     .orderBy(asc(SessionMessageTable.seq))
+    .limit(1)
     .get()
     .pipe(Effect.orDie)
   return row && Schema.is(Schema.String)(row.text) ? { id: row.id, text: row.text } : undefined
@@ -376,94 +446,177 @@ export const transcript = Effect.fn("SessionHistory.transcript")(function* (
   sessionID: SessionSchema.ID,
   regionID?: SessionMessage.ID,
 ): Effect.fn.Return<SessionTranscript.View | SessionTranscript.Body | undefined> {
-  return yield* db.transaction(() =>
-    Effect.gen(function* () {
-      const session = yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
-      if (!session) return undefined
-      const through = yield* Bus.latestSequence(db, sessionID)
-      const revertID = session.revert && "messageID" in session.revert ? session.revert.messageID : undefined
-      const revert = revertID
-        ? yield* db.select({ seq: SessionMessageTable.seq }).from(SessionMessageTable)
-            .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, revertID)))
-            .get().pipe(Effect.orDie)
-        : undefined
-      const visible = and(
-        eq(SessionMessageTable.session_id, sessionID),
-        revert ? lt(SessionMessageTable.seq, revert.seq) : undefined,
-      )
-      // Descriptor grammar is whitespace-normalized and at most 80 UTF-16 code units, including "...".
-      // This query never materializes archived bodies or provider replay windows.
-      const checkpoints = yield* db.select({
-        id: SessionMessageTable.id,
-        seq: SessionMessageTable.seq,
-        created: SessionMessageTable.time_created,
-        summaryPreview: sql<string>`json_extract(${SessionMessageTable.data}, '$.summary')`,
-      }).from(SessionMessageTable).where(and(
-        visible,
-        eq(SessionMessageTable.type, "compaction"),
-        sql`json_extract(${SessionMessageTable.data}, '$.status') = 'completed'`,
-      )).orderBy(asc(SessionMessageTable.seq)).all().pipe(Effect.orDie)
-      const regions: SessionTranscript.Region[] = []
-      for (const [index, checkpoint] of checkpoints.entries()) {
-        const preview = (checkpoint.summaryPreview ?? "").replace(/\s+/g, " ").trim()
-        const previous = checkpoints[index - 1]
-        const range = and(
-          visible,
-          previous ? sql`${SessionMessageTable.seq} > ${previous.seq}` : undefined,
-          lt(SessionMessageTable.seq, checkpoint.seq),
+  return yield* db
+    .transaction(() =>
+      Effect.gen(function* () {
+        const session = yield* db
+          .select()
+          .from(SessionTable)
+          .where(eq(SessionTable.id, sessionID))
+          .get()
+          .pipe(Effect.orDie)
+        if (!session) return undefined
+        const through = yield* Bus.latestSequence(db, sessionID)
+        const revertID = session.revert && "messageID" in session.revert ? session.revert.messageID : undefined
+        const revert = revertID
+          ? yield* db
+              .select({ seq: SessionMessageTable.seq })
+              .from(SessionMessageTable)
+              .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, revertID)))
+              .get()
+              .pipe(Effect.orDie)
+          : undefined
+        const visible = and(
+          eq(SessionMessageTable.session_id, sessionID),
+          revert ? lt(SessionMessageTable.seq, revert.seq) : undefined,
         )
-        const first = yield* db.select({ id: SessionMessageTable.id, created: SessionMessageTable.time_created })
-          .from(SessionMessageTable).where(range).orderBy(asc(SessionMessageTable.seq)).limit(1).get().pipe(Effect.orDie)
-        const count = yield* db.select({ value: sql<number>`count(*)` }).from(SessionMessageTable).where(range).get().pipe(Effect.orDie)
-        regions.push({
-          ...checkpoint,
-          startID: first?.id ?? checkpoint.id,
-          startCreated: first?.created ?? checkpoint.created,
-          count: (count?.value ?? 0) + 1,
-          precedingID: previous?.id,
-          summaryPreview: preview.length > 80 ? preview.slice(0, 77) + "..." : preview,
-        })
-      }
-      const selected = regionID ? regions.find((region) => region.id === regionID) : undefined
-      if (regionID && !selected) return undefined
-      const previous = selected ? checkpoints[regions.indexOf(selected) - 1] : checkpoints.at(-1)
-      // The latest canonical summary is also current continuity, without loading its archived region.
-      const lower = previous ? gte(SessionMessageTable.seq, previous.seq) : undefined
-      const rows = yield* db.select().from(SessionMessageTable).where(and(
-        visible, lower, selected ? sql`${SessionMessageTable.seq} <= ${selected.seq}` : undefined,
-      )).orderBy(asc(SessionMessageTable.seq)).all().pipe(Effect.orDie)
-      const messages = yield* decodeMessageRows(db, rows)
-      const entries = messages.map((message, index) => ({ seq: rows[index].seq, message }))
-      if (selected) return { through, region: selected, entries } satisfies SessionTranscript.Body
-      const pending = new Map((yield* SessionInbox.list(db, sessionID)).map((item) => [item.id, item]))
-      const inboxRows = yield* db.select({ id: SessionInboxTable.id, seq: SessionInboxTable.enqueued_seq })
-        .from(SessionInboxTable).where(eq(SessionInboxTable.session_id, sessionID))
-        .orderBy(asc(SessionInboxTable.enqueued_seq)).all().pipe(Effect.orDie)
-      const inbox = inboxRows.map((row) => ({ seq: row.seq, item: pending.get(row.id)! }))
-      const todo = yield* db.select({ data: SessionPartTable.data }).from(SessionPartTable)
-        .innerJoin(SessionMessageTable, eq(SessionPartTable.message_id, SessionMessageTable.id))
-        .where(and(visible, eq(SessionPartTable.type, "tool"),
-          sql`json_extract(${SessionPartTable.data}, '$.name') = 'todowrite'`,
-          sql`json_extract(${SessionPartTable.data}, '$.state.status') = 'completed'`))
-        .orderBy(desc(SessionMessageTable.seq), desc(SessionPartTable.ordinal)).limit(1).get().pipe(Effect.orDie)
-      const tool = todo ? decodePartSync(todo.data) : undefined
-      const todos = tool?.type === "tool" && tool.state.status === "completed"
-        ? Schema.decodeUnknownOption(Schema.Array(SessionTranscript.Todo))(tool.state.metadata?.todos) : Option.none()
-      return { through, session: fromRow(session), inbox, regions, current: entries,
-        todos: Option.getOrElse(todos, () => []),
-        stagedContext: SessionContextInput.status(session.staged_context ?? [], through) } satisfies SessionTranscript.View
-    }),
-  ).pipe(Effect.orDie)
+        // Descriptor grammar is whitespace-normalized and at most 80 UTF-16 code units, including "...".
+        // This query never materializes archived bodies or provider replay windows.
+        const checkpoints = yield* db
+          .select({
+            id: SessionMessageTable.id,
+            seq: SessionMessageTable.seq,
+            created: SessionMessageTable.time_created,
+            summaryPreview: sql<string>`json_extract(${SessionMessageTable.data}, '$.summary')`,
+          })
+          .from(SessionMessageTable)
+          .where(
+            and(
+              visible,
+              eq(SessionMessageTable.type, "compaction"),
+              sql`json_extract(${SessionMessageTable.data}, '$.status') = 'completed'`,
+            ),
+          )
+          .orderBy(asc(SessionMessageTable.seq))
+          .all()
+          .pipe(Effect.orDie)
+        const regions: SessionTranscript.Region[] = []
+        for (const [index, checkpoint] of checkpoints.entries()) {
+          const preview = (checkpoint.summaryPreview ?? "").replace(/\s+/g, " ").trim()
+          const previous = checkpoints[index - 1]
+          const range = and(
+            visible,
+            previous ? sql`${SessionMessageTable.seq} > ${previous.seq}` : undefined,
+            lt(SessionMessageTable.seq, checkpoint.seq),
+          )
+          const first = yield* db
+            .select({ id: SessionMessageTable.id, created: SessionMessageTable.time_created })
+            .from(SessionMessageTable)
+            .where(range)
+            .orderBy(asc(SessionMessageTable.seq))
+            .limit(1)
+            .get()
+            .pipe(Effect.orDie)
+          const count = yield* db
+            .select({ value: sql<number>`count(*)` })
+            .from(SessionMessageTable)
+            .where(range)
+            .get()
+            .pipe(Effect.orDie)
+          regions.push({
+            ...checkpoint,
+            startID: first?.id ?? checkpoint.id,
+            startCreated: first?.created ?? checkpoint.created,
+            count: (count?.value ?? 0) + 1,
+            precedingID: previous?.id,
+            summaryPreview: preview.length > 80 ? preview.slice(0, 77) + "..." : preview,
+          })
+        }
+        const selected = regionID ? regions.find((region) => region.id === regionID) : undefined
+        if (regionID && !selected) return undefined
+        const previous = selected ? checkpoints[regions.indexOf(selected) - 1] : checkpoints.at(-1)
+        // The latest canonical summary is also current continuity, without loading its archived region.
+        const lower = previous ? gte(SessionMessageTable.seq, previous.seq) : undefined
+        const rows = yield* db
+          .select()
+          .from(SessionMessageTable)
+          .where(and(visible, lower, selected ? sql`${SessionMessageTable.seq} <= ${selected.seq}` : undefined))
+          .orderBy(asc(SessionMessageTable.seq))
+          .all()
+          .pipe(Effect.orDie)
+        const messages = yield* decodeMessageRows(db, rows)
+        const entries = messages.map((message, index) => ({ seq: rows[index].seq, message }))
+        if (selected) return { through, region: selected, entries } satisfies SessionTranscript.Body
+        const pending = new Map((yield* SessionInbox.list(db, sessionID)).map((item) => [item.id, item]))
+        const inboxRows = yield* db
+          .select({ id: SessionInboxTable.id, seq: SessionInboxTable.enqueued_seq })
+          .from(SessionInboxTable)
+          .where(eq(SessionInboxTable.session_id, sessionID))
+          .orderBy(asc(SessionInboxTable.enqueued_seq))
+          .all()
+          .pipe(Effect.orDie)
+        const inbox = inboxRows.map((row) => ({ seq: row.seq, item: pending.get(row.id)! }))
+        // Older sessions can still store inline parts. If both representations exist, inline content follows
+        // the part rows, just as withParts reconstructs it; never lose an existing todo list on upgrade.
+        const todo = yield* db
+          .get<{ data: string }>(
+            sql`
+        SELECT data FROM (
+          SELECT ${SessionMessageTable.seq} AS seq, 0 AS storage, ${SessionPartTable.ordinal} AS ordinal,
+            ${SessionPartTable.data} AS data
+          FROM ${SessionPartTable}
+          JOIN ${SessionMessageTable} ON ${SessionPartTable.message_id} = ${SessionMessageTable.id}
+          WHERE ${visible} AND ${SessionPartTable.type} = 'tool'
+            AND json_extract(${SessionPartTable.data}, '$.name') = 'todowrite'
+            AND json_extract(${SessionPartTable.data}, '$.state.status') = 'completed'
+          UNION ALL
+          SELECT ${SessionMessageTable.seq} AS seq, 1 AS storage, CAST(content.key AS INTEGER) AS ordinal,
+            content.value AS data
+          FROM ${SessionMessageTable}, json_each(${SessionMessageTable.data}, '$.content') AS content
+          WHERE ${visible} AND ${SessionMessageTable.type} = 'assistant'
+            AND json_extract(content.value, '$.type') = 'tool'
+            AND json_extract(content.value, '$.name') = 'todowrite'
+            AND json_extract(content.value, '$.state.status') = 'completed'
+        ) ORDER BY seq DESC, storage DESC, ordinal DESC LIMIT 1
+      `,
+          )
+          .pipe(Effect.orDie)
+        const tool = todo
+          ? decodePartSync(
+              SessionLegacy.part(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))(todo.data)),
+            )
+          : undefined
+        const todos =
+          tool?.type === "tool" && tool.state.status === "completed"
+            ? Schema.decodeUnknownOption(Schema.Array(SessionTranscript.Todo))(tool.state.metadata?.todos)
+            : Option.none()
+        return {
+          through,
+          session: fromRow(session),
+          inbox,
+          regions,
+          current: entries,
+          todos: Option.getOrElse(todos, () => []),
+          stagedContext: SessionContextInput.status(session.staged_context ?? [], through),
+        } satisfies SessionTranscript.View
+      }),
+    )
+    .pipe(Effect.orDie)
 })
 
 /** Reconstruct the same checkpoint text the next model would receive, including an unsummarized retained tail. */
-const checkpointOutput = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID, through?: number, after?: number) {
-  const row = yield* db.select().from(SessionMessageTable).where(and(
-    eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "compaction"),
-    sql`json_extract(${SessionMessageTable.data}, '$.status') = 'completed'`,
-    through === undefined ? undefined : lte(SessionMessageTable.seq, through),
-    after === undefined ? undefined : gt(SessionMessageTable.seq, after),
-  )).orderBy(desc(SessionMessageTable.seq)).limit(1).get().pipe(Effect.orDie)
+const checkpointOutput = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  through?: number,
+  after?: number,
+) {
+  const row = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        eq(SessionMessageTable.type, "compaction"),
+        sql`json_extract(${SessionMessageTable.data}, '$.status') = 'completed'`,
+        through === undefined ? undefined : lte(SessionMessageTable.seq, through),
+        after === undefined ? undefined : gt(SessionMessageTable.seq, after),
+      ),
+    )
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
   if (!row) return undefined
   const entries = yield* withRecentText(db, sessionID, [{ seq: row.seq, message: yield* decodeMessageRow(row) }])
   const checkpoint = entries[0]?.message
@@ -473,12 +626,22 @@ const checkpointOutput = Effect.fnUntraced(function* (db: DatabaseService, sessi
 })
 
 /** The latest settled execution (or an un-settled durable pause), with an optional admission boundary. */
-export const compacted = Effect.fn("SessionHistory.compacted")(function* (db: DatabaseService, sessionID: SessionSchema.ID, after?: number) {
-  if (yield* SessionContinuation.paused(db, sessionID)) return yield* checkpointOutput(db, sessionID, undefined, after).pipe(Effect.orDie)
+export const compacted = Effect.fn("SessionHistory.compacted")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  after?: number,
+) {
+  if (yield* SessionContinuation.paused(db, sessionID))
+    return yield* checkpointOutput(db, sessionID, undefined, after).pipe(Effect.orDie)
   // A fresh prompt can rearm between settlement and a job observer reading its result.
-  const idle = yield* db.select().from(SessionMessageTable).where(and(
-    eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "idle"),
-  )).orderBy(desc(SessionMessageTable.seq)).limit(1).get().pipe(Effect.orDie)
+  const idle = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "idle")))
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
   if (!idle) return undefined
   const message = yield* decodeMessageRow(idle).pipe(Effect.orDie)
   if (message.type !== "idle" || message.reason !== "compaction") return undefined
@@ -487,174 +650,343 @@ export const compacted = Effect.fn("SessionHistory.compacted")(function* (db: Da
 
 /** A receipt is derived from ordinary rows, never from a retained duplicate child transcript. */
 export const subagent = Effect.fn("SessionHistory.subagent")(function* (
-  db: DatabaseService, sessionID: SessionSchema.ID, messageID: SessionMessage.ID, toolCallID: string,
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  messageID: SessionMessage.ID,
+  toolCallID: string,
 ): Effect.fn.Return<SessionSubagent.Receipt | undefined> {
-  return yield* db.transaction(() => Effect.gen(function* () {
-    const owners = yield* db.select().from(SessionMessageTable).where(and(
-      eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, messageID),
-    )).all().pipe(Effect.orDie)
-    const owner = (yield* decodeMessageRows(db, owners))[0]
-    if (owner?.type !== "assistant") return undefined
-    const tool = owner.content.find((part) => part.type === "tool" && part.id === toolCallID)
-    if (tool?.type !== "tool" || tool.name !== "subagent" || tool.state.status === "streaming") return undefined
-    if (owner.content.filter((part) => part.type === "tool" && part.id === toolCallID).length !== 1) return undefined
-    const experimental = tool.state.metadata?.experimental
-    const decoded = Schema.decodeUnknownOption(Schema.Struct({ subagent: SessionSubagent.Origin }))(experimental)
-    if (Option.isNone(decoded)) return undefined
-    const origin = decoded.value.subagent
-    if (origin.parentSessionID !== sessionID || origin.parentMessageID !== messageID || origin.toolCallID !== toolCallID) return undefined
-    const child = yield* db.select().from(SessionTable).where(eq(SessionTable.id, origin.childSessionID)).get().pipe(Effect.orDie)
-    if (child?.parent_id !== sessionID) return undefined
-    const parent = yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
-    // Moving either session changes placement, not the exact invocation or parent identity.
-    if (!parent || child.workspace_id !== parent.workspace_id) return undefined
-    const through = yield* Bus.latestSequence(db, origin.childSessionID)
-    const prompts = yield* db.select().from(SessionMessageTable).where(and(
-      eq(SessionMessageTable.session_id, origin.childSessionID), eq(SessionMessageTable.id, origin.promptID),
-    )).all().pipe(Effect.orDie)
-    // Revert staging hides rows before they are physically removed. Hidden owners cannot
-    // authorize interaction even when a caller still holds their exact identifiers.
-    for (const [session, row] of [[parent, owners[0]], [child, prompts[0]]] as const) {
-      if (!row || !session.revert || !("messageID" in session.revert)) continue
-      const boundary = yield* db.select({ seq: SessionMessageTable.seq }).from(SessionMessageTable)
-        .where(and(eq(SessionMessageTable.session_id, session.id), eq(SessionMessageTable.id, session.revert.messageID)))
-        .get().pipe(Effect.orDie)
-      if (boundary && row.seq >= boundary.seq) return undefined
-    }
-    const prompt = (yield* decodeMessageRows(db, prompts))[0]
-    if (prompt && prompt.type !== "user") return undefined
-    const pending = yield* SessionInbox.list(db, origin.childSessionID)
-    const admitted = pending.find((item) => item.id === origin.promptID && item.type === "user")
-    const metadata = prompt?.metadata ?? (admitted?.type === "user" ? admitted.payload.metadata : undefined)
-    const admittedOrigin = Schema.decodeUnknownOption(Schema.Struct({ subagent: SessionSubagent.Origin }))(metadata?.experimental)
-    if (Option.isNone(admittedOrigin) || admittedOrigin.value.subagent.promptID !== origin.promptID
-      || admittedOrigin.value.subagent.parentSessionID !== sessionID
-      || admittedOrigin.value.subagent.parentMessageID !== messageID
-      || admittedOrigin.value.subagent.toolCallID !== toolCallID
-      || admittedOrigin.value.subagent.childSessionID !== origin.childSessionID
-      || admittedOrigin.value.subagent.agent !== origin.agent
-      || admittedOrigin.value.subagent.resumed !== origin.resumed
-      || admittedOrigin.value.subagent.description !== origin.description
-      || admittedOrigin.value.subagent.background && !origin.background) return undefined
-    if (!prompt) {
-      // A steered compaction can overtake this verified follow-up without consuming it.
-      // Only a checkpoint started after its admission belongs to this invocation.
-      const admission = yield* db.select({ seq: SessionInboxTable.enqueued_seq }).from(SessionInboxTable)
-        .where(and(eq(SessionInboxTable.session_id, origin.childSessionID), eq(SessionInboxTable.id, origin.promptID)))
-        .get().pipe(Effect.orDie)
-      const output = admission ? yield* compacted(db, origin.childSessionID, admission.seq) : undefined
-      return { origin, through, current: false, routing: false, status: output === undefined ? "pending" : "compacted",
-        output, messageCount: 0, partCount: 0, toolCount: 0, tools: [] } satisfies SessionSubagent.Receipt
-    }
-    const rows = yield* db.select().from(SessionMessageTable).where(and(
-      eq(SessionMessageTable.session_id, origin.childSessionID), gte(SessionMessageTable.seq, prompts[0].seq),
-      child.revert && "messageID" in child.revert
-        ? sql`not exists (select 1 from session_message boundary where boundary.session_id = ${child.id} and boundary.id = ${child.revert.messageID} and boundary.seq <= ${SessionMessageTable.seq})`
-        : undefined,
-    )).orderBy(asc(SessionMessageTable.seq)).all().pipe(Effect.orDie)
-    const all = yield* decodeMessageRows(db, rows)
-    const boundary = all.findIndex((message, index) => index > 0 && (message.type === "user" || message.type === "idle"))
-    const end = boundary < 0 ? undefined : all[boundary]
-    const messages = boundary < 0 ? all : all.slice(0, boundary + (end?.type === "idle" ? 1 : 0))
-    const assistants = messages.filter((message) => message.type === "assistant")
-    const parts = assistants.flatMap((message) => message.content)
-    const tools = parts.filter((part) => part.type === "tool")
-    const last = assistants.findLast((message) => message.time.completed !== undefined && message.error === undefined)
-    const output = last?.content.filter((part) => part.type === "text").map((part) => part.text).join("\n\n")
-    const idle = end?.type === "idle" ? end : undefined
-    const checkpointed = idle?.reason === "compaction" || (!end && (yield* SessionContinuation.paused(db, origin.childSessionID)))
-    const status = checkpointed ? "compacted" : idle ? idle.outcome === "succeeded" ? "completed" : idle.outcome === "interrupted" ? "interrupted" : "error"
-      : end?.type === "user" ? "superseded" : "running"
-    const background = yield* db.select({ id: JobTable.id }).from(JobTable).where(and(
-      eq(JobTable.session_id, sessionID), eq(JobTable.child_session_id, origin.childSessionID), eq(JobTable.status, "running"),
-      sql`json_extract(${JobTable.recovery}, '$.experimental.subagent.promptID') = ${origin.promptID}`,
-      sql`json_extract(${JobTable.recovery}, '$.experimental.subagent.parentMessageID') = ${messageID}`,
-      sql`json_extract(${JobTable.recovery}, '$.experimental.subagent.toolCallID') = ${toolCallID}`,
-    )).limit(1).get().pipe(Effect.orDie)
-    // Queued follow-ups have not replaced the delivered invocation. In particular they
-    // cannot revoke approval of its still-running child tool while it waits at a safe step.
-    const current = !all.slice(1).some((message) => message.type === "user")
-    return {
-      origin: background ? { ...origin, background: true } : origin, through, status,
-      current,
-      routing: current && status === "running" && (tool.state.status === "running"
-        || tool.state.status === "completed" && (origin.background || background !== undefined)),
-      started: DateTime.toEpochMillis(prompt.time.created), completed: idle ? DateTime.toEpochMillis(idle.time.created) : undefined,
-      output: status === "compacted" ? yield* checkpointOutput(db, origin.childSessionID, boundary < 0 ? through : rows[boundary].seq)
-        : status === "completed" ? output : undefined,
-      messageCount: messages.length, partCount: parts.length, toolCount: tools.filter((part) => part.state.status !== "streaming").length,
-      tools: assistants.flatMap((message) => message.content.filter((part) => part.type === "tool").map((part) => ({
-        messageID: message.id, id: part.id, name: part.name, status: part.state.status,
-        title: part.state.status !== "streaming" && typeof part.state.input.description === "string" ? part.state.input.description : undefined }))),
-      retry: assistants.at(-1)?.retry?.attempt,
-    } satisfies SessionSubagent.Receipt
-  })).pipe(Effect.orDie)
+  return yield* db
+    .transaction(() =>
+      Effect.gen(function* () {
+        const owners = yield* db
+          .select()
+          .from(SessionMessageTable)
+          .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, messageID)))
+          .all()
+          .pipe(Effect.orDie)
+        const owner = (yield* decodeMessageRows(db, owners))[0]
+        if (owner?.type !== "assistant") return undefined
+        const tool = owner.content.find((part) => part.type === "tool" && part.id === toolCallID)
+        if (tool?.type !== "tool" || tool.name !== "subagent" || tool.state.status === "streaming") return undefined
+        if (owner.content.filter((part) => part.type === "tool" && part.id === toolCallID).length !== 1)
+          return undefined
+        const experimental = tool.state.metadata?.experimental
+        const decoded = Schema.decodeUnknownOption(Schema.Struct({ subagent: SessionSubagent.Origin }))(experimental)
+        if (Option.isNone(decoded)) return undefined
+        const origin = decoded.value.subagent
+        if (
+          origin.parentSessionID !== sessionID ||
+          origin.parentMessageID !== messageID ||
+          origin.toolCallID !== toolCallID
+        )
+          return undefined
+        const child = yield* db
+          .select()
+          .from(SessionTable)
+          .where(eq(SessionTable.id, origin.childSessionID))
+          .get()
+          .pipe(Effect.orDie)
+        if (child?.parent_id !== sessionID) return undefined
+        const parent = yield* db
+          .select()
+          .from(SessionTable)
+          .where(eq(SessionTable.id, sessionID))
+          .get()
+          .pipe(Effect.orDie)
+        // Moving either session changes placement, not the exact invocation or parent identity.
+        if (!parent || child.workspace_id !== parent.workspace_id) return undefined
+        const through = yield* Bus.latestSequence(db, origin.childSessionID)
+        const prompts = yield* db
+          .select()
+          .from(SessionMessageTable)
+          .where(
+            and(eq(SessionMessageTable.session_id, origin.childSessionID), eq(SessionMessageTable.id, origin.promptID)),
+          )
+          .all()
+          .pipe(Effect.orDie)
+        // Revert staging hides rows before they are physically removed. Hidden owners cannot
+        // authorize interaction even when a caller still holds their exact identifiers.
+        for (const [session, row] of [
+          [parent, owners[0]],
+          [child, prompts[0]],
+        ] as const) {
+          if (!row || !session.revert || !("messageID" in session.revert)) continue
+          const boundary = yield* db
+            .select({ seq: SessionMessageTable.seq })
+            .from(SessionMessageTable)
+            .where(
+              and(eq(SessionMessageTable.session_id, session.id), eq(SessionMessageTable.id, session.revert.messageID)),
+            )
+            .get()
+            .pipe(Effect.orDie)
+          if (boundary && row.seq >= boundary.seq) return undefined
+        }
+        const prompt = (yield* decodeMessageRows(db, prompts))[0]
+        if (prompt && prompt.type !== "user") return undefined
+        const pending = yield* SessionInbox.list(db, origin.childSessionID)
+        const admitted = pending.find((item) => item.id === origin.promptID && item.type === "user")
+        const metadata = prompt?.metadata ?? (admitted?.type === "user" ? admitted.payload.metadata : undefined)
+        const admittedOrigin = Schema.decodeUnknownOption(Schema.Struct({ subagent: SessionSubagent.Origin }))(
+          metadata?.experimental,
+        )
+        if (
+          Option.isNone(admittedOrigin) ||
+          admittedOrigin.value.subagent.promptID !== origin.promptID ||
+          admittedOrigin.value.subagent.parentSessionID !== sessionID ||
+          admittedOrigin.value.subagent.parentMessageID !== messageID ||
+          admittedOrigin.value.subagent.toolCallID !== toolCallID ||
+          admittedOrigin.value.subagent.childSessionID !== origin.childSessionID ||
+          admittedOrigin.value.subagent.agent !== origin.agent ||
+          admittedOrigin.value.subagent.resumed !== origin.resumed ||
+          admittedOrigin.value.subagent.description !== origin.description ||
+          (admittedOrigin.value.subagent.background && !origin.background)
+        )
+          return undefined
+        if (!prompt) {
+          // A steered compaction can overtake this verified follow-up without consuming it.
+          // Only a checkpoint started after its admission belongs to this invocation.
+          const admission = yield* db
+            .select({ seq: SessionInboxTable.enqueued_seq })
+            .from(SessionInboxTable)
+            .where(
+              and(eq(SessionInboxTable.session_id, origin.childSessionID), eq(SessionInboxTable.id, origin.promptID)),
+            )
+            .get()
+            .pipe(Effect.orDie)
+          const output = admission ? yield* compacted(db, origin.childSessionID, admission.seq) : undefined
+          return {
+            origin,
+            through,
+            current: false,
+            routing: false,
+            status: output === undefined ? "pending" : "compacted",
+            output,
+            messageCount: 0,
+            partCount: 0,
+            toolCount: 0,
+            tools: [],
+          } satisfies SessionSubagent.Receipt
+        }
+        const rows = yield* db
+          .select()
+          .from(SessionMessageTable)
+          .where(
+            and(
+              eq(SessionMessageTable.session_id, origin.childSessionID),
+              gte(SessionMessageTable.seq, prompts[0].seq),
+              child.revert && "messageID" in child.revert
+                ? sql`not exists (select 1 from session_message boundary where boundary.session_id = ${child.id} and boundary.id = ${child.revert.messageID} and boundary.seq <= ${SessionMessageTable.seq})`
+                : undefined,
+            ),
+          )
+          .orderBy(asc(SessionMessageTable.seq))
+          .all()
+          .pipe(Effect.orDie)
+        const all = yield* decodeMessageRows(db, rows)
+        const boundary = all.findIndex(
+          (message, index) => index > 0 && (message.type === "user" || message.type === "idle"),
+        )
+        const end = boundary < 0 ? undefined : all[boundary]
+        const messages = boundary < 0 ? all : all.slice(0, boundary + (end?.type === "idle" ? 1 : 0))
+        const assistants = messages.filter((message) => message.type === "assistant")
+        const parts = assistants.flatMap((message) => message.content)
+        const tools = parts.filter((part) => part.type === "tool")
+        const last = assistants.findLast(
+          (message) => message.time.completed !== undefined && message.error === undefined,
+        )
+        const output = last?.content
+          .filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join("\n\n")
+        const idle = end?.type === "idle" ? end : undefined
+        const checkpointed =
+          idle?.reason === "compaction" || (!end && (yield* SessionContinuation.paused(db, origin.childSessionID)))
+        const status = checkpointed
+          ? "compacted"
+          : idle
+            ? idle.outcome === "succeeded"
+              ? "completed"
+              : idle.outcome === "interrupted"
+                ? "interrupted"
+                : "error"
+            : end?.type === "user"
+              ? "superseded"
+              : "running"
+        const background = yield* db
+          .select({ id: JobTable.id })
+          .from(JobTable)
+          .where(
+            and(
+              eq(JobTable.session_id, sessionID),
+              eq(JobTable.child_session_id, origin.childSessionID),
+              eq(JobTable.status, "running"),
+              sql`json_extract(${JobTable.recovery}, '$.experimental.subagent.promptID') = ${origin.promptID}`,
+              sql`json_extract(${JobTable.recovery}, '$.experimental.subagent.parentMessageID') = ${messageID}`,
+              sql`json_extract(${JobTable.recovery}, '$.experimental.subagent.toolCallID') = ${toolCallID}`,
+            ),
+          )
+          .limit(1)
+          .get()
+          .pipe(Effect.orDie)
+        // Queued follow-ups have not replaced the delivered invocation. In particular they
+        // cannot revoke approval of its still-running child tool while it waits at a safe step.
+        const current = !all.slice(1).some((message) => message.type === "user")
+        return {
+          origin: background ? { ...origin, background: true } : origin,
+          through,
+          status,
+          current,
+          routing:
+            current &&
+            status === "running" &&
+            (tool.state.status === "running" ||
+              (tool.state.status === "completed" && (origin.background || background !== undefined))),
+          started: DateTime.toEpochMillis(prompt.time.created),
+          completed: idle ? DateTime.toEpochMillis(idle.time.created) : undefined,
+          output:
+            status === "compacted"
+              ? yield* checkpointOutput(db, origin.childSessionID, boundary < 0 ? through : rows[boundary].seq)
+              : status === "completed"
+                ? output
+                : undefined,
+          messageCount: messages.length,
+          partCount: parts.length,
+          toolCount: tools.filter((part) => part.state.status !== "streaming").length,
+          tools: assistants.flatMap((message) =>
+            message.content
+              .filter((part) => part.type === "tool")
+              .map((part) => ({
+                messageID: message.id,
+                id: part.id,
+                name: part.name,
+                status: part.state.status,
+                title:
+                  part.state.status !== "streaming" && typeof part.state.input.description === "string"
+                    ? part.state.input.description
+                    : undefined,
+              })),
+          ),
+          retry: assistants.at(-1)?.retry?.attempt,
+        } satisfies SessionSubagent.Receipt
+      }),
+    )
+    .pipe(Effect.orDie)
 })
 
 /** Independent of transcript/compaction windows. Existing rows remain the sole authority. */
 export const background = Effect.fn("SessionHistory.background")(function* (
-  db: DatabaseService, sessionID: SessionSchema.ID,
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
 ): Effect.fn.Return<SessionBackground.View> {
-  return yield* db.transaction(() => Effect.gen(function* () {
-    const jobs = yield* db.select({
-      id: JobTable.id, notificationID: JobTable.notification_id,
-      title: JobTable.title, status: JobTable.status, taskStatus: JobTable.task_status,
-      started: JobTable.time_created, updated: JobTable.time_updated, recovery: JobTable.recovery,
-    }).from(JobTable).where(eq(JobTable.session_id, sessionID))
-      .orderBy(asc(JobTable.time_created), asc(JobTable.notification_id)).all().pipe(Effect.orDie)
-    // Read only producer metadata, not archived user text or a duplicate transcript.
-    // The latest delivered prompt and every still-pending prompt cover a child blocked
-    // in a tool even when a newer follow-up has already replaced its Job recovery input.
-    const delivered = yield* db.select({ origin: sql<unknown>`json_extract(${SessionMessageTable.data}, '$.metadata.experimental.subagent')` })
-      .from(SessionMessageTable).innerJoin(SessionTable, eq(SessionMessageTable.session_id, SessionTable.id))
-      .where(and(eq(SessionTable.parent_id, sessionID), eq(SessionMessageTable.type, "user"),
-        sql`not exists (select 1 from session_message boundary
+  return yield* db
+    .transaction(() =>
+      Effect.gen(function* () {
+        const jobs = yield* db
+          .select({
+            id: JobTable.id,
+            notificationID: JobTable.notification_id,
+            title: JobTable.title,
+            status: JobTable.status,
+            taskStatus: JobTable.task_status,
+            started: JobTable.time_created,
+            updated: JobTable.time_updated,
+            recovery: JobTable.recovery,
+          })
+          .from(JobTable)
+          .where(eq(JobTable.session_id, sessionID))
+          .orderBy(asc(JobTable.time_created), asc(JobTable.notification_id))
+          .all()
+          .pipe(Effect.orDie)
+        // Read only producer metadata, not archived user text or a duplicate transcript.
+        // The latest delivered prompt and every still-pending prompt cover a child blocked
+        // in a tool even when a newer follow-up has already replaced its Job recovery input.
+        const delivered = yield* db
+          .select({
+            origin: sql<unknown>`json_extract(${SessionMessageTable.data}, '$.metadata.experimental.subagent')`,
+          })
+          .from(SessionMessageTable)
+          .innerJoin(SessionTable, eq(SessionMessageTable.session_id, SessionTable.id))
+          .where(
+            and(
+              eq(SessionTable.parent_id, sessionID),
+              eq(SessionMessageTable.type, "user"),
+              sql`not exists (select 1 from session_message boundary
           where boundary.session_id = ${SessionTable.id} and boundary.id = json_extract(${SessionTable.revert}, '$.messageID')
           and boundary.seq <= ${SessionMessageTable.seq})`,
-        sql`not exists (select 1 from session_message newer
+              sql`not exists (select 1 from session_message newer
           where newer.session_id = ${SessionMessageTable.session_id} and newer.type = 'user' and newer.seq > ${SessionMessageTable.seq}
           and not exists (select 1 from session_message boundary
             where boundary.session_id = ${SessionTable.id} and boundary.id = json_extract(${SessionTable.revert}, '$.messageID')
             and boundary.seq <= newer.seq))`,
-      )).all().pipe(Effect.orDie)
-    const pending = yield* db.select({ origin: sql<unknown>`json_extract(${SessionInboxTable.payload}, '$.metadata.experimental.subagent')` })
-      .from(SessionInboxTable).innerJoin(SessionTable, eq(SessionInboxTable.session_id, SessionTable.id))
-      .where(and(eq(SessionTable.parent_id, sessionID), eq(SessionInboxTable.type, "user")))
-      .all().pipe(Effect.orDie)
-    const candidates = new Map<string, SessionSubagent.Origin>()
-    for (const row of [...delivered, ...pending]) {
-      const origin = Schema.decodeUnknownOption(Schema.fromJsonString(SessionSubagent.Origin))(row.origin)
-      if (Option.isSome(origin) && origin.value.parentSessionID === sessionID)
-        candidates.set(origin.value.promptID, origin.value)
-    }
-    for (const job of jobs) {
-      const origin = job.recovery.kind === "subagent" ? job.recovery.experimental?.subagent : undefined
-      if (origin?.parentSessionID === sessionID) candidates.set(origin.promptID, origin)
-    }
-    const receipts = new Map<SessionMessage.ID, SessionSubagent.Receipt>()
-    for (const origin of candidates.values()) {
-      const receipt = yield* subagent(db, sessionID, origin.parentMessageID, origin.toolCallID)
-      if (receipt?.origin.promptID === origin.promptID) receipts.set(origin.promptID, receipt)
-    }
-    const facts: SessionBackground.Job[] = jobs.flatMap((job) => {
-      const origin = job.recovery.kind === "subagent" ? job.recovery.experimental?.subagent : undefined
-      // A reverted, mismatched or otherwise unverifiable origin is not a navigable job.
-      if (origin && !receipts.has(origin.promptID)) return []
-      return [{ id: job.id, notificationID: job.notificationID,
-        completionID: origin ? SessionMessage.ID.make(`${origin.promptID}_completion`) : job.notificationID,
-        kind: job.recovery.kind, title: job.title ?? undefined, status: job.status,
-        taskStatus: job.taskStatus ?? undefined, started: job.started,
-        completed: job.status === "running" ? undefined : job.updated,
-        shell: job.recovery.kind === "shell" ? { id: job.recovery.shellID,
-          location: job.recovery.location ? { directory: job.recovery.location.directory } : undefined } : undefined,
-        origin: origin ? receipts.get(origin.promptID)?.origin : undefined }]
-    })
-    return { sessionID, jobs: facts,
-      subagents: [...receipts.values()].filter((receipt) => receipt.status === "pending"
-        || receipt.current && receipt.status === "running"
-        || facts.some((job) => job.origin?.promptID === receipt.origin.promptID))
-        .map((receipt) => Struct.omit(receipt, ["output"])) }
-  })).pipe(Effect.orDie)
+            ),
+          )
+          .all()
+          .pipe(Effect.orDie)
+        const pending = yield* db
+          .select({
+            origin: sql<unknown>`json_extract(${SessionInboxTable.payload}, '$.metadata.experimental.subagent')`,
+          })
+          .from(SessionInboxTable)
+          .innerJoin(SessionTable, eq(SessionInboxTable.session_id, SessionTable.id))
+          .where(and(eq(SessionTable.parent_id, sessionID), eq(SessionInboxTable.type, "user")))
+          .all()
+          .pipe(Effect.orDie)
+        const candidates = new Map<string, SessionSubagent.Origin>()
+        for (const row of [...delivered, ...pending]) {
+          const origin = Schema.decodeUnknownOption(Schema.fromJsonString(SessionSubagent.Origin))(row.origin)
+          if (Option.isSome(origin) && origin.value.parentSessionID === sessionID)
+            candidates.set(origin.value.promptID, origin.value)
+        }
+        for (const job of jobs) {
+          const origin = job.recovery.kind === "subagent" ? job.recovery.experimental?.subagent : undefined
+          if (origin?.parentSessionID === sessionID) candidates.set(origin.promptID, origin)
+        }
+        const receipts = new Map<SessionMessage.ID, SessionSubagent.Receipt>()
+        for (const origin of candidates.values()) {
+          const receipt = yield* subagent(db, sessionID, origin.parentMessageID, origin.toolCallID)
+          if (receipt?.origin.promptID === origin.promptID) receipts.set(origin.promptID, receipt)
+        }
+        const facts: SessionBackground.Job[] = jobs.flatMap((job) => {
+          const origin = job.recovery.kind === "subagent" ? job.recovery.experimental?.subagent : undefined
+          // A reverted, mismatched or otherwise unverifiable origin is not a navigable job.
+          if (origin && !receipts.has(origin.promptID)) return []
+          return [
+            {
+              id: job.id,
+              notificationID: job.notificationID,
+              completionID: origin ? SessionMessage.ID.make(`${origin.promptID}_completion`) : job.notificationID,
+              kind: job.recovery.kind,
+              title: job.title ?? undefined,
+              status: job.status,
+              taskStatus: job.taskStatus ?? undefined,
+              started: job.started,
+              completed: job.status === "running" ? undefined : job.updated,
+              shell:
+                job.recovery.kind === "shell"
+                  ? {
+                      id: job.recovery.shellID,
+                      location: job.recovery.location ? { directory: job.recovery.location.directory } : undefined,
+                    }
+                  : undefined,
+              origin: origin ? receipts.get(origin.promptID)?.origin : undefined,
+            },
+          ]
+        })
+        return {
+          sessionID,
+          jobs: facts,
+          subagents: [...receipts.values()]
+            .filter(
+              (receipt) =>
+                receipt.status === "pending" ||
+                (receipt.current && receipt.status === "running") ||
+                facts.some((job) => job.origin?.promptID === receipt.origin.promptID),
+            )
+            .map((receipt) => Struct.omit(receipt, ["output"])),
+        }
+      }),
+    )
+    .pipe(Effect.orDie)
 })
 
 export * as SessionHistory from "./history.js"

@@ -2,7 +2,7 @@ import { expect } from "bun:test"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "path"
-import { Clock, Deferred, Effect, Fiber, Stream } from "effect"
+import { Clock, Deferred, Effect, Fiber, Logger, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { Command } from "@opencode/core/command"
 import { Bus } from "@opencode/core/bus"
@@ -707,10 +707,59 @@ it.effect("activates a saved credential through the context", () =>
   }),
 )
 
+it.effect("a rejected Promise plugin OAuth authorize or refresh fails with its authorization error", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const credentials = yield* Credential.Service
+    const integrations = yield* Integration.Service
+    const integrationID = Integration.ID.make("promise-oauth-reject")
+    const methodID = Integration.MethodID.make("oauth")
+    const expired = Credential.OAuth.make({
+      type: "oauth",
+      methodID,
+      access: "expired-access",
+      refresh: "fixture-refresh",
+      expires: (yield* Clock.currentTimeMillis) + 60_000,
+    })
+    const stored = yield* credentials.create({ integrationID, label: "Fixture", value: expired })
+    yield* TestClock.adjust("2 minutes")
+
+    yield* plugins.activate([
+      {
+        ...fromPromise({
+          id: "promise-oauth-reject",
+          async setup(ctx) {
+            await ctx.integration.transform((editor) => {
+              editor.method.update({
+                integrationID,
+                method: { id: methodID, type: "oauth", label: "Fixture" },
+                authorize: () => Promise.reject(new Error("Invalid login")),
+                refresh: () => Promise.reject(new Error("Refresh rejected")),
+              })
+            })
+          },
+        }),
+        revision: "1",
+      },
+    ])
+    yield* plugins.awaitActivation
+
+    const connect = yield* integrations.oauth.connect({ integrationID, methodID }).pipe(Effect.flip)
+    expect(connect).toBeInstanceOf(Integration.AuthorizationError)
+    expect(connect.cause).toMatchObject({ message: "Invalid login" })
+
+    const resolve = yield* integrations.connection
+      .resolve({ type: "credential", method: "oauth", id: stored.id, label: stored.label })
+      .pipe(Effect.flip)
+    expect(resolve).toBeInstanceOf(Integration.AuthorizationError)
+    expect(resolve.cause).toMatchObject({ message: "Refresh rejected" })
+  }),
+)
+
 it.effect("host event subscriptions deliver requested rpc types and ignore unknown types", () =>
   Effect.gen(function* () {
     const bus = yield* Bus.Service
-    const host = yield* PluginHost.make(yield* Plugin.Service)
+    const host = yield* PluginHost.make(yield* Plugin.Service, "test")
     const fiber = yield* host.event
       // @ts-expect-error untyped JavaScript plugins can still pass unknown type names
       .subscribe({ types: ["rpc.test.ping", "test.unknown"] })
@@ -722,5 +771,35 @@ it.effect("host event subscriptions deliver requested rpc types and ignore unkno
     expect(Array.from(yield* Fiber.join(fiber)).map((event) => [event.type, event.data])).toEqual([
       ["rpc.test.ping", { value: 1 }],
     ])
+  }),
+)
+
+it.effect("unknown event type warnings name the subscribing plugin", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const warnings: unknown[] = []
+    yield* plugins.activate([
+      {
+        id: "probe",
+        revision: "1",
+        effect: (ctx) =>
+          ctx.event
+            // @ts-expect-error untyped JavaScript plugins can still pass unknown type names
+            .subscribe({ types: ["test.unknown"] })
+            .pipe(
+              Stream.runDrain,
+              Effect.forkScoped({ startImmediately: true }),
+              Effect.provide(
+                Logger.layer([
+                  Logger.make((entry) => {
+                    if (entry.logLevel === "Warn") warnings.push(entry.message)
+                  }),
+                ]),
+              ),
+            ),
+      },
+    ])
+
+    expect(warnings).toEqual([["ignoring unknown event types", { pluginID: "probe", types: ["test.unknown"] }]])
   }),
 )

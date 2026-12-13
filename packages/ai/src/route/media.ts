@@ -5,18 +5,19 @@ import { Endpoint } from "./endpoint.js"
 import type { Interface } from "./executor-service.js"
 import { RequestExecutor } from "./executor.js"
 import { MediaProtocol } from "./media-protocol.js"
-import { Generation, isTerminal } from "../generation.js"
-import { isRetryable } from "../provider-error.js"
+import type { Route as GenerationRoute, Started } from "../generation.js"
 import {
   AIError,
   AIErrorReason,
-  HttpOptions,
   InvalidRequestError,
   ProviderID,
   UnsupportedOperationError,
-  mergeHttpOptions,
-  mergeProviderOptions,
-  type ProviderOptions,
+  mergeNativeOptions,
+  mergeTransport,
+  type BaseRequest,
+  type NativeOptions,
+  type RequestTimeout,
+  type TransportOptions,
 } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
 import { sanitizeSurrogates } from "../utils/sanitize.js"
@@ -24,38 +25,15 @@ import { sanitizeSurrogates } from "../utils/sanitize.js"
 export type Execute = Interface["execute"]
 
 /** The minimum a media request must carry for the route to build a transport request. */
-export interface MediaRequest {
-  readonly model: {
-    readonly id: string
-    readonly provider: ProviderID
-    readonly http?: HttpOptions
-    readonly providerOptions?: ProviderOptions
-  }
-  readonly providerOptions?: ProviderOptions
-  readonly http?: HttpOptions
-}
-
-/** Deployment inputs every media model factory accepts; provider facades fill these from `configure(...)`. */
-export interface ModelInput {
+export type MediaRequest = BaseRequest<{
   readonly id: string
-  readonly auth: Auth.Definition
-  readonly baseURL?: string
-  readonly headers?: Record<string, string>
-  readonly http?: HttpOptions
-  /** Defaults under each request's `providerOptions`. */
-  readonly providerOptions?: ProviderOptions
-}
+  readonly provider: ProviderID
+  readonly transport?: TransportOptions
+  readonly native?: NativeOptions
+}>
 
-/** A provider facade's `configure(...)` input as the `ModelInput` every media selector shares, minus the model id. */
-export const deployment = (
-  input: { readonly baseURL?: string; readonly headers?: Record<string, string>; readonly http?: HttpOptions.Input },
-  auth: Auth.Definition,
-): Omit<ModelInput, "id"> => ({
-  auth,
-  baseURL: input.baseURL,
-  headers: input.headers,
-  http: HttpOptions.make(input.http),
-})
+/** What every HTTP exchange of one generation shares. */
+type Exchange = Pick<MediaRequest, "http">
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -70,19 +48,19 @@ export interface InlineRoute<Request extends MediaRequest, Response> {
   readonly generate: (request: Request, execute: Execute) => Effect.Effect<Response, AIError>
 }
 
-/** Submit, then poll through the returned `Generation`. */
+/** Submit, then poll the job by its ID. */
 export interface QueuedRoute<Request extends MediaRequest, Response> {
   readonly kind: "queued"
   readonly id: string
   readonly provider: ProviderID
   readonly protocol: string
-  readonly start: (request: Request, execute: Execute) => Effect.Effect<Generation<Response>, AIError>
-  /** Rebuild a handle from a persisted `Generation.token`; fails typed when the token is not this route's. */
-  readonly resume: (
+  readonly start: (request: Request, execute: Execute) => Effect.Effect<Started<Response>, AIError>
+  /** The status, result and cancel operations for a job ID, without reading its status first. */
+  readonly attach: (
     model: MediaRequest["model"],
-    token: unknown,
+    id: string,
     execute: Execute,
-  ) => Effect.Effect<Generation<Response>, AIError>
+  ) => Effect.Effect<GenerationRoute<Response>, AIError>
 }
 
 /** One request whose response parses into events; `generate` runs the same stream and collects it. */
@@ -103,8 +81,10 @@ export type AnyRoute<Request extends MediaRequest, Event, Response> =
 export interface Composition<Request extends MediaRequest> {
   readonly endpoint: Endpoint.Definition<MediaProtocol.Body, Request>
   readonly auth: Auth.Definition
-  /** Deployment headers applied before transport authentication. */
+  /** Headers the protocol requires on every call; the model's transport headers win. */
   readonly headers?: Record<string, string>
+  /** Query every call sends; the model's transport query wins. */
+  readonly query?: Record<string, string>
 }
 
 export interface InlineInput<Request extends MediaRequest, Response> extends Composition<Request> {
@@ -152,7 +132,7 @@ const READ_RETRY_MAX_DELAY = Duration.seconds(30)
 /**
  * Status and result reads retry transient failures; `start` and `cancel` never do. Gaps grow exponentially from 1s,
  * jittered, up to 30s each, for at most 8 retries (about two minutes when every attempt fails), so a direct
- * `Generation.result()` stays bounded; `await` and `events` also cut retries off at `poll.timeout`. A provider
+ * `result` read stays bounded; polling also cuts retries off at `poll.timeout`. A provider
  * `retryAfterMs` raises the gap, still capped at 30s.
  */
 const READ_RETRY = Schedule.max([
@@ -174,9 +154,9 @@ const READ_RETRY = Schedule.max([
 )
 
 /**
- * Compose a queued media protocol the same way, adding `start`/`resume` handles whose polls reuse the route's auth,
- * deployment headers, and (for `start`) the request's `http` overlay. The token is decoded once at the boundary and
- * closed over by the resulting `Generation.Route`.
+ * Compose a queued media protocol the same way, adding `start` and `attach` whose polls reuse the route's auth,
+ * deployment headers, and (for `start`) the request's `http` overlay. The job ID is decoded into the protocol's token
+ * once at the boundary and closed over by the job's operations.
  */
 export const queued = <Request extends MediaRequest, Response, Token>(
   input: QueuedInput<Request, Response, Token>,
@@ -187,9 +167,19 @@ export const queued = <Request extends MediaRequest, Response, Token>(
   // A protocol producing a token its own codec rejects is a programmer defect, not a provider error.
   const encodeToken = Schema.encodeSync(protocol.token)
 
-  const generationRoute = (token: Token, http: HttpOptions | undefined, execute: Execute) => {
-    // Only the GET exchange retries: a decoded terminal failure (`output.ended`) can be a `ProviderInternal` too, and
+  const generationRoute = (
+    token: Token,
+    model: MediaRequest["model"],
+    exchange: Exchange,
+    execute: Execute,
+  ): GenerationRoute<Response> => {
+    // Only the GET exchange retries: a decoded terminal failure (`output.failed`) can be a `ProviderInternal` too, and
     // re-reading it would spin until the caller's deadline.
+    const get = (path: string) =>
+      transport.call("GET", path, exchange, execute).pipe(
+        Effect.retry({ schedule: READ_RETRY, while: (error) => error.isRetryable }),
+        Effect.map((sent) => sent.response),
+      )
     const poll = <A>(operation: {
       readonly path: (token: Token) => string
       readonly decode: (
@@ -197,23 +187,29 @@ export const queued = <Request extends MediaRequest, Response, Token>(
         context: MediaProtocol.PollContext<Token>,
       ) => Effect.Effect<A, AIError>
     }) =>
-      transport.call("GET", operation.path(token), http, execute).pipe(
-        Effect.retry({ schedule: READ_RETRY, while: isRetryable }),
-        Effect.flatMap((sent) => operation.decode(sent.response, { token, auth: sent.auth })),
+      get(operation.path(token)).pipe(
+        Effect.flatMap((response) =>
+          operation.decode(response, {
+            token,
+            model,
+            credentials: (url) =>
+              Effect.gen(function* () {
+                const headers = yield* transport.headers(url, exchange)
+                if (headers === undefined) return {}
+                return { headers, middleware: yield* RequestExecutor.CurrentMiddleware }
+              }),
+          }),
+        ),
       )
     const status = poll(protocol.status)
     const cancel = protocol.cancel
-    const send =
-      cancel === undefined
-        ? undefined
-        : transport.call(cancel.method, cancel.path(token), http, execute).pipe(Effect.asVoid)
     return {
       status,
       result: poll(protocol.result),
       cancel:
-        send !== undefined && cancel?.activeOnly
-          ? status.pipe(Effect.flatMap((snapshot) => (isTerminal(snapshot.status) ? Effect.void : send)))
-          : send,
+        cancel === undefined
+          ? undefined
+          : transport.call(cancel.method, cancel.path(token), exchange, execute).pipe(Effect.asVoid),
     }
   }
 
@@ -224,31 +220,25 @@ export const queued = <Request extends MediaRequest, Response, Token>(
       execute,
     )
     const started = yield* protocol.start.decode(submitted.response, submitted.context)
-    const route = generationRoute(started.token, submitted.context.request.http, execute)
-    return new Generation(route, encodeToken(started.token), started.snapshot)
+    return {
+      id: encodeToken(started.token),
+      status: started.status,
+      route: generationRoute(started.token, request.model, submitted.exchange, execute),
+    } satisfies Started<Response>
   })
 
-  const resume = Effect.fn("MediaRoute.resume")(function* (
-    model: MediaRequest["model"],
-    raw: unknown,
-    execute: Execute,
-  ) {
-    const token = yield* decodeToken(raw).pipe(
+  const attach = (model: MediaRequest["model"], id: string, execute: Execute) =>
+    decodeToken(id).pipe(
       Effect.mapError(
         (cause) =>
           new AIError({
-            reason: new InvalidRequestError({
-              message: `${protocol.id} cannot resume a generation from this token`,
-              cause,
-            }),
+            reason: new InvalidRequestError({ message: `${id} is not a ${protocol.id} job ID`, cause }),
           }),
       ),
+      Effect.map((token) => generationRoute(token, model, transport.exchange(model), execute)),
     )
-    const route = generationRoute(token, transport.http(model), execute)
-    return new Generation(route, encodeToken(token), yield* route.status)
-  })
 
-  return { kind: "queued", id: protocol.id, provider: protocol.provider, protocol: protocol.id, start, resume }
+  return { kind: "queued", id: protocol.id, provider: protocol.provider, protocol: protocol.id, start, attach }
 }
 
 /** Compose a streaming media protocol; `generate` runs the same stream in `generate` mode and folds it with `collect`. */
@@ -267,7 +257,7 @@ export const stream = <Request extends MediaRequest, Event, Response, Frame, Sta
         )
         const http = RequestExecutor.responseHttp(submitted.response)
         return Stream.suspend(() => {
-          // Parser state is local to one response, exactly like `Route.make`'s LLM stream loop.
+          // Parser state is local to one response, exactly like the text runtime's stream loop.
           let state = protocol.initial()
           return protocol.frames(RequestExecutor.responseStream(submitted.response), submitted.context).pipe(
             Stream.mapEffect((frame) =>
@@ -316,10 +306,11 @@ export const stream = <Request extends MediaRequest, Event, Response, Frame, Sta
 const makeTransport = <Request extends MediaRequest>(
   input: Composition<Request> & { readonly protocol: { readonly id: string; readonly provider: ProviderID } },
 ) => {
-  const routeHttp = input.headers === undefined ? undefined : new HttpOptions({ headers: input.headers })
   const authorize = Auth.toEffect(input.auth)
-  const baseURL = (path: string) => new URL(`${Endpoint.trimBaseUrl(input.endpoint.baseURL ?? "")}${path}`)
-  /** `auth` is only what `Auth` added or changed, never untouched deployment headers. */
+  // The base URL is read when a request is sent, so settings errors and the environment surface then.
+  const endpoint = Endpoint.resolve(input.endpoint)
+  const baseURL = (path: string) =>
+    endpoint.pipe(Effect.map((resolved) => new URL(`${Endpoint.trimBaseUrl(resolved.baseURL ?? "")}${path}`)))
   const send = Effect.fn("MediaRoute.send")(function* (
     call: {
       readonly method: AuthInput["method"]
@@ -327,7 +318,9 @@ const makeTransport = <Request extends MediaRequest>(
       readonly headers: Headers.Headers
       readonly request: AuthInput["request"]
       readonly body?: MediaProtocol.Body
+      readonly timeout?: RequestTimeout
     },
+    fetch: typeof globalThis.fetch | undefined,
     execute: Execute,
   ) {
     const encoded = encode(call.body, call.headers)
@@ -339,17 +332,19 @@ const makeTransport = <Request extends MediaRequest>(
       body: encoded.text,
       headers: encoded.headers,
     })
-    const response = yield* execute(
+    const response = yield* RequestExecutor.withTimeout(
+      RequestExecutor.withTls(execute, call.request.http?.tls),
+      call.timeout,
+    )(
       encoded.apply(HttpClientRequest.make(call.method)(url).pipe(HttpClientRequest.setHeaders(headers))),
+      RequestExecutor.withFetch(fetch),
     )
-    return {
-      response,
-      auth: Object.fromEntries(Object.entries(headers).filter(([key, value]) => encoded.headers[key] !== value)),
-    }
+    return { response }
   })
   return {
-    /** Route and model overlays; `start` additionally merges the request's own `http`. */
-    http: (model: MediaRequest["model"]) => mergeHttpOptions(routeHttp, model.http),
+    /** Route and model overlays; `start` additionally merges the request's own. */
+    exchange: (model: MediaRequest["model"]): Exchange =>
+      mergeTransport({ http: { headers: input.headers, query: input.query } }, model.transport),
     /** POST the protocol body to the route endpoint. */
     submit: Effect.fn("MediaRoute.submit")(function* (
       request: Request,
@@ -361,40 +356,79 @@ const makeTransport = <Request extends MediaRequest>(
       execute: Execute,
     ) {
       yield* rejectUnsupported(input.protocol.id, input.protocol.provider, request, protocol.unsupported)
-      const http = mergeHttpOptions(routeHttp, request.model.http, request.http)
-      const providerOptions = mergeProviderOptions(request.model.providerOptions, request.providerOptions)
+      const http = mergeTransport({ http: { headers: input.headers, query: input.query } }, request.model.transport, request).http
+      const timeout = http?.timeout
+      const exchange = { http: { ...http, fetch: request.http?.fetch } }
+      const native = mergeNativeOptions(request.model.native, request.native)
       const headers = Headers.fromInput(http?.headers)
       const prepared =
         protocol.prepare === undefined
           ? request
           : yield* protocol.prepare(request, (path, body) =>
-              send({ method: "POST", url: baseURL(path), headers, request, body }, execute).pipe(
+              baseURL(path).pipe(
+                Effect.flatMap((url) =>
+                  send(
+                    { method: "POST", url, headers, request: { ...request, http }, body, timeout },
+                    request.http?.fetch,
+                    execute,
+                  ),
+                ),
                 Effect.map((sent) => sent.response),
               ),
             )
       // Sanitize after merging so model-level overlays are covered; the model value is restored, not sanitized.
       const resolved: Request = {
-        ...sanitizeSurrogates({ ...prepared, http, providerOptions }),
+        ...sanitizeSurrogates({ ...prepared, http, native }),
         model: request.model,
       }
       const body = yield* protocol.from(resolved)
       const url = withQuery(
         withQuery(
-          Endpoint.render(input.endpoint, { request: resolved, body }),
+          Endpoint.render(yield* endpoint, { request: resolved, body }),
           body.type === "multipart" ? undefined : body.query,
         ),
         http?.query,
       )
-      const sent = yield* send({ method: "POST", url, headers, request: resolved, body }, execute)
-      return { response: sent.response, context: { request: resolved, body } }
+      const sent = yield* send(
+        { method: "POST", url, headers, request: resolved, body, timeout },
+        request.http?.fetch,
+        execute,
+      )
+      return { response: sent.response, context: { request: resolved, body }, exchange }
     }),
+    /**
+     * The headers a follow-up GET of `url` sends, for result URLs that only download with the same credentials. A URL
+     * on another origin than the route's base URL gets undefined, so credentials never leave the provider's host.
+     */
+    headers: (url: string, exchange: Exchange) =>
+      baseURL("").pipe(
+        Effect.flatMap((base) =>
+          URL.canParse(url) && new URL(url).origin === base.origin
+            ? authorize({
+                request: { http: exchange.http },
+                method: "GET",
+                url,
+                body: "",
+                headers: Headers.fromInput(exchange.http?.headers),
+              }).pipe(Effect.map((headers): Record<string, string> | undefined => ({ ...headers })))
+            : Effect.succeed(undefined),
+        ),
+      ),
     /** Bodiless follow-up call (status, result, cancel) with the same auth and headers as `submit`. */
-    call: (method: AuthInput["method"], path: string, http: HttpOptions | undefined, execute: Execute) => {
+    call: (method: AuthInput["method"], path: string, exchange: Exchange, execute: Execute) =>
       // Provider-issued absolute URLs are used as-is; everything else resolves against the base.
-      const url = withQuery(/^https?:\/\//.test(path) ? new URL(path) : baseURL(path), http?.query)
-      for (const [key, value] of Object.entries(input.endpoint.query ?? {})) url.searchParams.set(key, value)
-      return send({ method, url, headers: Headers.fromInput(http?.headers), request: { http } }, execute)
-    },
+      (/^https?:\/\//.test(path) ? Effect.succeed(new URL(path)) : baseURL(path)).pipe(
+        Effect.flatMap((base) => {
+          const url = withQuery(base, exchange.http?.query)
+          for (const [key, value] of Object.entries(input.endpoint.query ?? {})) url.searchParams.set(key, value)
+          const headers = Headers.fromInput(exchange.http?.headers)
+          return send(
+            { method, url, headers, request: { http: exchange.http }, timeout: exchange.http?.timeout },
+            exchange.http?.fetch,
+            execute,
+          )
+        }),
+      ),
   }
 }
 

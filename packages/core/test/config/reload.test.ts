@@ -11,9 +11,8 @@ import { ConfigCommandPlugin } from "@opencode/core/config/plugin/command"
 import { ConfigPolicyPlugin } from "@opencode/core/config/plugin/policy"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { ConfigReferencePlugin } from "@opencode/core/config/plugin/reference"
-import { ConfigCompatibilityPlugin } from "@opencode/core/config/plugin/compatibility"
 import { ConfigSkillPlugin } from "@opencode/core/config/plugin/skill"
-import { ConfigWebSearchPlugin } from "@opencode/core/config/plugin/websearch"
+import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { Bus } from "@opencode/core/bus"
 import { Integration } from "@opencode/core/integration"
 import { Plugin } from "@opencode/core/plugin"
@@ -33,9 +32,10 @@ import { Credential } from "@opencode/core/credential"
 import { WellKnown } from "@opencode/core/wellknown"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { AppProcess } from "@opencode/util/process"
-import { Deferred, Effect, Layer, Schema } from "effect"
+import { Duration, Deferred, Effect, Layer, Schema } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AbsolutePath } from "@opencode/core/schema"
+import { waitUntil } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "../plugin/fixture"
 import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes"
@@ -55,9 +55,6 @@ const document = path.join(import.meta.dir, "opencode.json")
 describe("config plugin reloads", () => {
   for (const input of [
     { root: ".agents", global: false },
-    { root: "../.claude", global: false },
-    { root: "home/.agents", global: true },
-    { root: "home/.claude", global: true },
   ]) {
     it.live(`loads skills when ${input.root} appears after startup`, () =>
       Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
@@ -75,8 +72,8 @@ describe("config plugin reloads", () => {
               const config = yield* Config.Service
               const plugins = yield* Plugin.Service
               const skills = yield* Skill.Service
-              const host = yield* PluginHost.make(plugins)
-              yield* ConfigCompatibilityPlugin.Plugin.effect(host)
+              const host = yield* PluginHost.make(plugins, "test")
+              yield* ConfigSkillPlugin.CompatibilityPlugin.effect(host)
               expect(yield* skills.list()).toEqual([])
 
               // Finish startup by observing an ordinary config reload before creating the root.
@@ -117,7 +114,7 @@ describe("config plugin reloads", () => {
         return Effect.gen(function* () {
           const plugins = yield* Plugin.Service
           const references = yield* Reference.Service
-          const host = yield* PluginHost.make(plugins)
+          const host = yield* PluginHost.make(plugins, "test")
           yield* ConfigReferencePlugin.Plugin.effect(host)
           yield* waitUntil(references.list().pipe(Effect.map((items) => items.some((item) => item.name === "docs"))))
           expect((yield* references.list())[0]?.path).toBe(AbsolutePath.make(path.join(tmp.path, "docs")))
@@ -150,7 +147,7 @@ describe("config plugin reloads", () => {
           return yield* Effect.gen(function* () {
             const plugins = yield* Plugin.Service
             const references = yield* Reference.Service
-            const host = yield* PluginHost.make(plugins)
+            const host = yield* PluginHost.make(plugins, "test")
             yield* ConfigReferencePlugin.Plugin.effect(host)
             const publish = yield* Deferred.await(parent)
             yield* Effect.promise(() => fs.mkdir(root))
@@ -171,7 +168,6 @@ describe("config plugin reloads", () => {
 
   for (const input of [
     { file: "opencode.json", empty: false },
-    { file: "../opencode.jsonc", empty: false },
     { file: ".opencode/opencode.json", empty: false },
     { file: "../.opencode/opencode.jsonc", empty: true },
   ]) {
@@ -185,7 +181,7 @@ describe("config plugin reloads", () => {
             return yield* Effect.gen(function* () {
               const plugins = yield* Plugin.Service
               const references = yield* Reference.Service
-              const host = yield* PluginHost.make(plugins)
+              const host = yield* PluginHost.make(plugins, "test")
               yield* ConfigReferencePlugin.Plugin.effect(host)
               expect(yield* references.list()).toEqual([])
 
@@ -243,7 +239,7 @@ describe("config plugin reloads", () => {
     Effect.gen(function* () {
       const plugins = yield* Plugin.Service
       const references = yield* Reference.Service
-      const host = yield* PluginHost.make(plugins)
+      const host = yield* PluginHost.make(plugins, "test")
       yield* references.transform((editor) =>
         editor.add(
           "external",
@@ -284,7 +280,7 @@ describe("config plugin reloads", () => {
       const plugins = yield* Plugin.Service
       const references = yield* Reference.Service
       const skills = yield* Skill.Service
-      const host = yield* PluginHost.make(plugins)
+      const host = yield* PluginHost.make(plugins, "test")
       const test = yield* Config.Test
 
       yield* ConfigAgentPlugin.Plugin.effect(host)
@@ -335,7 +331,7 @@ describe("config plugin reloads", () => {
       const integrations = yield* Integration.Service
       const plugins = yield* Plugin.Service
       const websearch = yield* WebSearch.Service
-      const baseHost = yield* PluginHost.make(plugins)
+      const baseHost = yield* PluginHost.make(plugins, "test")
       const test = yield* Config.Test
       const tracked = new Set<string>([
         Agent.Event.Updated.type,
@@ -399,7 +395,7 @@ describe("config plugin reloads", () => {
           yield* ConfigSkillPlugin.Plugin.effect(host)
           yield* ConfigPolicyPlugin.Plugin.effect(host)
           yield* ConfigReferencePlugin.Plugin.effect(host)
-          yield* ConfigWebSearchPlugin.Plugin.effect(host)
+          yield* ConfigObservers.websearch.effect(host)
           yield* ConfigProviderPlugin.Plugin.effect(host)
         }),
       )
@@ -420,7 +416,7 @@ describe("config plugin reloads", () => {
           () =>
             reloads.agent === 1 &&
             reloads.command === 1 &&
-            reloads.skill === 2 &&
+            reloads.skill === 1 &&
             reloads.reference === 1 &&
             reloads.websearch === 1 &&
             reloads.integration === 1,
@@ -447,7 +443,7 @@ describe("config plugin reloads", () => {
           () =>
             reloads.agent === 2 &&
             reloads.command === 2 &&
-            reloads.skill === 4 &&
+            reloads.skill === 2 &&
             reloads.reference === 2 &&
             reloads.websearch === 2 &&
             reloads.integration === 2,
@@ -464,7 +460,7 @@ describe("config plugin reloads", () => {
           () =>
             reloads.agent === 3 &&
             reloads.command === 3 &&
-            reloads.skill === 6 &&
+            reloads.skill === 4 &&
             reloads.reference === 3 &&
             reloads.websearch === 4 &&
             reloads.integration === 3,
@@ -488,7 +484,7 @@ describe("config plugin reloads", () => {
 function liveConfig(directory: string, native?: Watcher.NativeInterface, options: Config.Options = { global: false }) {
   return AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node, Reference.node, Global.node, Location.node]), [
     isolatedAncestry,
-    Config.node.replace(Config.configured({ system: false, ...options })),
+    Config.node.replace(Config.configured({ system: false, ...options, debounce: Duration.millis(5) })),
     Location.node.replace(
       Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(directory) }))),
     ),
@@ -528,11 +524,3 @@ function referenceConfig(file: string, references: Record<string, string>) {
 function title(value: string) {
   return value.charAt(0).toUpperCase() + value.slice(1)
 }
-
-const waitUntil = Effect.fnUntraced(function* (condition: Effect.Effect<boolean>) {
-  for (let attempt = 0; attempt < 100; attempt++) {
-    if (yield* condition) return
-    yield* Effect.sleep("10 millis")
-  }
-  return yield* Effect.die("Timed out waiting for config plugin reloads")
-})

@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { cp } from "node:fs/promises"
+import { cp, mkdir } from "node:fs/promises"
 import path from "node:path"
 import { Brand, Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Schedule, Schema, Scope, Stream } from "effect"
 import { Agent } from "@opencode/schema/agent"
@@ -20,6 +20,7 @@ import { tempGlobalLayer } from "../fixture/global"
 import { setOrganizationPolicy } from "../fixture/policy"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { noToolCalls } from "../lib/tool"
 import { PluginTestLayer } from "./fixture"
 
 ensurePluginRuntime()
@@ -40,6 +41,15 @@ it.live("watches creation of an external helper with missing parent directories"
     const modules = yield* PluginModule.make()
     const operation = { type: "add" as const, target: path.dirname(entry), options: {} }
     expect(Exit.isFailure(yield* modules.load(operation).pipe(Effect.exit))).toBe(true)
+    // Parcel's Windows backend starts reading changes on its own thread after subscribe resolves, so a file created
+    // right away can go unseen. Create probe directories, one event each, until the watch reports one.
+    const armed = yield* modules.changes().pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
+    let probes = 0
+    yield* Effect.promise(() => mkdir(path.join(directory.path, `probe-${probes++}`))).pipe(
+      Effect.andThen(Fiber.join(armed).pipe(Effect.timeout("500 millis"))),
+      Effect.retry(Schedule.forever),
+      Effect.timeout("10 seconds"),
+    )
     const changed = yield* modules
       .changes()
       .pipe(Stream.runHead, Effect.timeout("5 seconds"), Effect.forkScoped({ startImmediately: true }))
@@ -253,6 +263,7 @@ export default Plugin.define({
       messageID: SessionMessage.ID.make("msg_host_effect"),
       id: Tool.CallID.make("call_host_effect"),
       progress: () => Effect.void,
+      tool: noToolCalls,
     }
 
     expect(yield* execute(checkTool, { count: 3, code: "  v42  " }, context)).toEqual({
@@ -467,6 +478,81 @@ it.live("loads a GUI-only package under its package name without running it, and
         features: { gui: true },
       },
     ])
+  }),
+)
+
+const allowlist = [
+  { action: "plugin.use" as const, resource: "*", effect: "deny" as const },
+  { action: "plugin.use" as const, resource: "@acme/approved", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "acme-*", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "git+https://github.com/acme/repo.git", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "git+https://*.corp.com/*", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "git+https://github.com/acme/rep?.git", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "/opt/plugins/*", effect: "allow" as const },
+]
+
+for (const target of [
+  "@acme/approved@file:/tmp/evil",
+  "@acme/approved@npm:evil-pkg",
+  "@acme/approved@https://evil.example/pwn.tgz",
+  "@acme/approved@git+https://evil.example/pwn.git",
+  "pwn@@acme/approved",
+  "pwn@acme-evil.tgz",
+  "acme-evil/pwn",
+  "git+https://github.com/acme/../evil/repo.git",
+  "git+https://evil.com/.corp.com/x.git",
+  "git+https://github.com/acme/repx.git",
+  "/opt/plugins/../../tmp/evil",
+  "@acme/approved@bad tag",
+]) {
+  it.live(`does not let ${target} pass as an allowed plugin`, () =>
+    Effect.gen(function* () {
+      const modules = yield* PluginModule.make()
+      yield* setOrganizationPolicy(allowlist)
+      expect(yield* modules.load({ type: "add", target, options: {} }, { install: false })).toEqual({ blocked: true })
+    }),
+  )
+}
+
+for (const target of ["@acme/approved", "@acme/approved@1.2.3", "alias@npm:@acme/approved@1.2.3"]) {
+  it.live(`lets allowed package ${target} through`, () =>
+    Effect.gen(function* () {
+      const modules = yield* PluginModule.make()
+      yield* setOrganizationPolicy(allowlist)
+      expect(yield* modules.load({ type: "add", target, options: {} }, { install: false })).toEqual({ pending: true })
+    }),
+  )
+}
+
+for (const [target, resource] of [
+  ["file:/tmp/evil", path.resolve("/tmp/evil")],
+  ["pwn@./x", path.resolve("x")],
+  ["/opt/plugins/../../tmp/evil", path.resolve("/tmp/evil")],
+]) {
+  it.live(`blocks ${target} by a deny on its absolute path`, () =>
+    Effect.gen(function* () {
+      const modules = yield* PluginModule.make()
+      yield* setOrganizationPolicy([{ action: "plugin.use", resource, effect: "deny" }])
+      expect(yield* modules.load({ type: "add", target, options: {} }, { install: false })).toEqual({ blocked: true })
+    }),
+  )
+}
+
+it.live("blocks a Git plugin by a deny on its URL as written", () =>
+  Effect.gen(function* () {
+    const modules = yield* PluginModule.make()
+    yield* setOrganizationPolicy([{ action: "plugin.use", resource: "https://github.com/acme/repo", effect: "deny" }])
+    const operation = { type: "add" as const, target: "https://github.com/acme/repo", options: {} }
+    expect(yield* modules.load(operation, { install: false })).toEqual({ blocked: true })
+  }),
+)
+
+it.live("blocks a denied package installed under an alias", () =>
+  Effect.gen(function* () {
+    const modules = yield* PluginModule.make()
+    yield* setOrganizationPolicy([{ action: "plugin.use", resource: "opencode-acme-cli", effect: "deny" }])
+    const operation = { type: "add" as const, target: "my-alias@npm:opencode-acme-cli", options: {} }
+    expect(yield* modules.load(operation, { install: false })).toEqual({ blocked: true })
   }),
 )
 

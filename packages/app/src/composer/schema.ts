@@ -68,6 +68,16 @@ export const SessionPart = Persistence.struct({
 
 export type SessionPart = typeof SessionPart.Type
 
+export const AttachmentMentionPart = Persistence.struct({
+  type: Schema.Literal("attachment"),
+  ...PartBase,
+  attachmentID: Schema.String,
+  filename: Schema.String,
+  mime: Schema.String,
+})
+
+export type AttachmentMentionPart = typeof AttachmentMentionPart.Type
+
 const ImageFields = {
   type: Schema.Literal("image"),
   id: Schema.String,
@@ -131,6 +141,7 @@ export const ContentPart = Schema.Union([
   AgentPart,
   SkillPart,
   SessionPart,
+  AttachmentMentionPart,
   ImageAttachmentPart,
   PathAttachmentPart,
 ])
@@ -366,15 +377,8 @@ export const ComposerStore = Persistence.struct({
   ),
   model: Persistence.optional(PromptModel),
   mode: Persistence.optional(Schema.Literals(["normal", "shell"])),
-  retry: Persistence.optional(
-    Schema.Struct({
-      id: SessionMessage.ID,
-      agent: Schema.String,
-      providerID: Schema.String,
-      modelID: Schema.String,
-      variant: Persistence.optional(Schema.String),
-    }),
-  ),
+  // A retry stored before it carried its payload's fingerprint cannot prove its payload, so it reads as none.
+  retry: Persistence.optional(Schema.Struct({ id: SessionMessage.ID, fingerprint: Schema.NonEmptyString })),
   context: Persistence.struct({ items: Persistence.array(ContextEntry) }),
   quoteSources: Persistence.optional(Persistence.record(Schema.UndefinedOr(TimelineQuoteSource))),
 })
@@ -392,7 +396,7 @@ export const LineComment = Persistence.struct({
 export type LineComment = typeof LineComment.Type
 
 export const CommentStore = Persistence.struct({
-  comments: Schema.Record(Schema.String, Schema.mutableKey(Persistence.array(LineComment))),
+  comments: Schema.Record(Schema.String, Persistence.entry(Persistence.array(LineComment))),
 })
 
 export type CommentStore = typeof CommentStore.Type

@@ -97,7 +97,8 @@ it.live("process keeps admission closed during boot but exposes ready while reco
     expect(fixture.claim(fixture.ids.child)).toBeNull()
     yield* Deferred.succeed(release, undefined)
     yield* Fiber.join(startup)
-    expect(fixture.claim(fixture.ids.orphan)).toBeNull()
+    // Direct children now recover their own claimed execution instead of being discarded at boot.
+    expect(fixture.claim(fixture.ids.orphan)).not.toBeNull()
     yield* Deferred.await(providerEntered).pipe(Effect.timeout("3 seconds"))
     expect(fixture.claim(fixture.ids.parent)).not.toBeNull()
     expect((yield* request("/api/info")).status).toBe(200)

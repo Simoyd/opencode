@@ -1,6 +1,6 @@
 export * as SessionContextInput from "./context-input.js"
 
-import { and, eq, inArray } from "drizzle-orm"
+import { and, eq, inArray, sql } from "drizzle-orm"
 import { Effect } from "effect"
 import type { SessionContextInput } from "@opencode/schema/session-context-input"
 import { Bus } from "../bus.js"
@@ -60,4 +60,4 @@ export const publishStatus = Effect.fn("SessionContextInput.publishStatus")(func
 export const update = (db: DB, sessionID: SessionSchema.ID,
   change: (items: ReadonlyArray<SessionContextInput.Pending>) => ReadonlyArray<SessionContextInput.Pending>) =>
   pending(db, sessionID).pipe(Effect.flatMap((items) => db.update(SessionTable)
-    .set({ staged_context: change(items) }).where(eq(SessionTable.id, sessionID)).run().pipe(Effect.orDie)))
+    .set({ staged_context: change(items), time_updated: sql`${SessionTable.time_updated}` }).where(eq(SessionTable.id, sessionID)).run().pipe(Effect.orDie)))

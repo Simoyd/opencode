@@ -36,24 +36,26 @@ export const restartFixture = Effect.gen(function* () {
   const release = yield* Deferred.make<void, Error>()
   const model = yield* Deferred.make<void>()
   const childModel = yield* Deferred.make<void>()
+  const orphanModel = yield* Deferred.make<void>()
   const execution = yield* Deferred.make<SessionExecution.Interface>()
   const overrides = [
     SessionStore.node.replace(SessionStore.node.mapLayer((base) => Layer.effect(SessionStore.Service,
       Effect.map(SessionStore.Service, (store) => ({
         ...store,
-        listUnrecoverableChildClaims: (excluded) => Deferred.succeed(entered, undefined).pipe(
+        listSuspended: () => Deferred.succeed(entered, undefined).pipe(
           Effect.andThen(Deferred.await(release).pipe(Effect.orDie)),
-          Effect.andThen(store.listUnrecoverableChildClaims(excluded))),
+          Effect.andThen(store.listSuspended())),
       }))).pipe(Layer.provide(base)))),
     SessionExecution.node.replace(SessionExecution.node.mapLayer((base) => base.pipe(
       Layer.tap((context) => Deferred.succeed(execution, Context.get(context, SessionExecution.Service)))))),
     SessionRunnerModel.node.replace(Layer.succeed(SessionRunnerModel.Service, {
-      resolve: (session) => Deferred.succeed(session.id === ids.parent ? model : childModel, undefined)
+      select: (session) => Deferred.succeed(session.id === ids.parent ? model : session.id === ids.orphan ? orphanModel : childModel, undefined)
         .pipe(Effect.andThen(Effect.never)),
+      resolve: () => Effect.die("model selection is held"),
     })),
   ]
   const claim = (id: Session.ID) => db.prepare("SELECT time_suspended FROM session_v2 WHERE id = ?").get(id)?.time_suspended
-  return { options, ids, entered, release, model, childModel, execution, overrides, claim }
+  return { options, ids, entered, release, model, childModel, orphanModel, execution, overrides, claim }
 })
 
 export const request = (handler: (request: Request) => Promise<Response>, endpoint: string, body?: unknown) =>
@@ -96,8 +98,10 @@ export const assertLiveChild = Effect.fn(function* (fixture: Effect.Success<type
   // The recovered parent is held at model resolution, yet startup/admission already returned.
   yield* Deferred.await(fixture.model)
   yield* Deferred.await(fixture.childModel)
+  yield* Deferred.await(fixture.orphanModel)
   expect(yield* execution.isActive(fixture.ids.parent)).toBe(true)
-  expect(fixture.claim(fixture.ids.orphan)).toBeNull()
+  expect(yield* execution.isActive(fixture.ids.orphan)).toBe(true)
+  expect(fixture.claim(fixture.ids.orphan)).not.toBeNull()
   expect(yield* execution.isActive(fixture.ids.child)).toBe(true)
   expect(fixture.claim(fixture.ids.child)).not.toBeNull()
 })

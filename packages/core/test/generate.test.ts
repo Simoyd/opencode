@@ -1,18 +1,18 @@
 import { describe, expect } from "bun:test"
 import {
+  AI,
   AIError,
   AuthenticationError,
   HttpContext,
   InvalidRequestError,
   LanguageModel,
-  LLMClient,
   ProviderInternalError,
   QuotaExceededError,
   RateLimitError,
   TransportError,
 } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/route"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { AIHttpClient } from "@opencode/core/effect/app-node-platform"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { AISDK } from "@opencode/core/aisdk"
 import { Credential } from "@opencode/core/credential"
@@ -28,14 +28,19 @@ import { Money } from "@opencode/schema/money"
 import { Npm } from "@opencode/util/npm"
 import { Effect, Exit, Fiber, Layer } from "effect"
 import { TestClock } from "effect/testing"
-import { HttpClient, HttpClientResponse } from "effect/http"
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
+import { noIdentities } from "./fixture/identity"
 
 const selected = Info.make({
   ...Info.default(Provider.ID.make("test-provider"), ID.make("gemini")),
   package: Provider.aisdk("@ai-sdk/perplexity"),
 })
-const runtime = LanguageModel.make({ id: "gemini", provider: "test-provider", route: OpenAIChat.route })
+const runtime = LanguageModel.make({
+  id: "gemini",
+  provider: "test-provider",
+  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
+})
 const reference = Ref.make({ providerID: selected.providerID, id: selected.id })
 
 const providers = Layer.mock(Provider.Service, {
@@ -52,7 +57,6 @@ const integrations = Layer.mock(Integration.Service, {
     key: () => Effect.die("unused"),
     external: () => Effect.die("unused"),
     activate: () => Effect.die("unused"),
-    update: () => Effect.die("unused"),
     remove: () => Effect.die("unused"),
     status: () => Effect.die("unused"),
   },
@@ -81,8 +85,12 @@ const aisdk = Layer.mock(AISDK.Service, {
 })
 const client = TestLLM.testLayer({ fallback: TestLLM.text("OK", "generate") })
 
-const resolver = ModelResolver.layer.pipe(Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk)))
-const generateDeps = Layer.mergeAll(models, RequestExecutor.fetchLayer)
+const resolver = ModelResolver.layer.pipe(
+  Layer.provide(Layer.mergeAll(providers, models, integrations, noIdentities, npm, aisdk)),
+)
+const aiHttp = (http: Layer.Layer<HttpClient.HttpClient>) =>
+  Layer.effect(AIHttpClient, Effect.service(HttpClient.HttpClient)).pipe(Layer.provide(http))
+const generateDeps = Layer.mergeAll(models, aiHttp(FetchHttpClient.layer))
 const it = testEffect(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, client, generateDeps))))
 const resolverIt = testEffect(resolver)
 const retryIt = testEffect(
@@ -256,8 +264,7 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
         }),
       ),
     )
-    const executor = RequestExecutor.layer.pipe(Layer.provide(http))
-    const native = LLMClient.layer.pipe(Layer.provide(executor))
+    const native = AI.layer.pipe(Layer.provide(http))
     yield* Effect.gen(function* () {
       const generate = yield* Generate.Service
       for (let index = 0; index < 2; index++) {
@@ -268,7 +275,7 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
           }),
         ).toBe("OK")
       }
-    }).pipe(Effect.provide(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, native, models, executor)))))
+    }).pipe(Effect.provide(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, native, models, aiHttp(http))))))
     expect(sessions).toHaveLength(2)
     expect(sessions[0]).toStartWith("ses_")
     expect(sessions[1]).not.toBe(sessions[0])
@@ -301,6 +308,11 @@ describe("image and decision generation", () => {
       type: "decision",
       package: "@opencode/ai/providers/openrouter/decisions",
     }),
+    Info.make({
+      ...Info.default(Provider.ID.make("lmstudio"), ID.make("openjev")),
+      type: "decision",
+      package: "@opencode/ai/providers/openai-compatible/decisions",
+    }),
   ].concat(
     decisionCatalog(),
     (() => {
@@ -318,7 +330,11 @@ describe("image and decision generation", () => {
         Provider.Info.make({
           ...Provider.Info.empty(providerID),
           activation: "enabled",
-          settings: { apiKey: `${providerID}-key` },
+          settings:
+            // A local host like LM Studio is enabled with no key.
+            providerID === "lmstudio"
+              ? { baseURL: "http://127.0.0.1:1234/v1", provider: "lmstudio", apiKey: "" }
+              : { apiKey: `${providerID}-key` },
         }),
       ),
   })
@@ -360,7 +376,6 @@ describe("image and decision generation", () => {
       key: () => Effect.die("unused"),
       external: () => Effect.die("unused"),
       activate: () => Effect.die("unused"),
-      update: () => Effect.die("unused"),
       remove: () => Effect.die("unused"),
       status: () => Effect.die("unused"),
     },
@@ -398,10 +413,23 @@ describe("image and decision generation", () => {
               usage: { input_tokens: 9, output_tokens: 272 },
             }),
           )
+        if (request.url === "http://127.0.0.1:1234/v1/systemone")
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({ model: "openjev", answers: { photo: { type: "noul", noul: 0.7 } } }),
+          )
         if (request.url === "https://api.typesafe.ai/v1/systemone")
           return HttpClientResponse.fromWeb(
             request,
             Response.json({ model: "clef", answers: { photo: { type: "noul", noul: 0.9 } } }),
+          )
+        if (request.url === "https://gemini.test/v1beta/decisions")
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              answers: { photo: { type: "noul", noul: 0.8, confidence: 0.8 } },
+              usage: { total_input_tokens: 12, total_output_tokens: 0, total_tokens: 12 },
+            }),
           )
         if (request.url === "https://openrouter.ai/api/v1/systemone")
           return HttpClientResponse.fromWeb(
@@ -415,12 +443,13 @@ describe("image and decision generation", () => {
       }),
     ),
   )
-  const executor = RequestExecutor.layer.pipe(Layer.provide(http))
   const mediaResolver = ModelResolver.layer.pipe(
-    Layer.provide(Layer.mergeAll(mediaProviders, mediaModels, mediaIntegrations, npm, aisdk)),
+    Layer.provide(Layer.mergeAll(mediaProviders, mediaModels, mediaIntegrations, noIdentities, npm, aisdk)),
   )
   const mediaIt = testEffect(
-    Generate.layer.pipe(Layer.provide(Layer.mergeAll(mediaResolver, client, mediaModels, executor))),
+    Generate.layer.pipe(
+      Layer.provide(Layer.mergeAll(mediaResolver, AI.layer.pipe(Layer.provide(http)), mediaModels, aiHttp(http))),
+    ),
   )
   const ref = (providerID: string, id: string, variant?: string) =>
     Ref.make({
@@ -469,6 +498,30 @@ describe("image and decision generation", () => {
     }),
   )
 
+  mediaIt.effect("sends keyless local decisions without auth, with images at the body root", () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      const generate = yield* Generate.Service
+      const result = yield* generate.decisions({
+        model: ref("lmstudio", "openjev"),
+        input: [
+          { type: "text", text: "A cat" },
+          { type: "file", data: Buffer.from(PNG).toString("base64"), mime: "image/png" },
+        ],
+        questions: [{ type: "predicate", name: "photo", instructions: "Is this a photo?" }],
+      })
+      expect(requests[0]?.url).toBe("http://127.0.0.1:1234/v1/systemone")
+      expect(requests[0]?.headers.authorization).toBeUndefined()
+      expect(requests[0]?.body).toStrictEqual({
+        model: "openjev",
+        state: "A cat",
+        images: [`data:image/png;base64,${Buffer.from(PNG).toString("base64")}`],
+        questions: { photo: { type: "noul", instructions: "Is this a photo?" } },
+      })
+      expect(result.answers).toEqual([{ type: "predicate", name: "photo", probability: 0.7 }])
+    }),
+  )
+
   mediaIt.effect("answers decision questions and reports the provider's cost", () =>
     Effect.gen(function* () {
       requests.length = 0
@@ -502,12 +555,26 @@ describe("image and decision generation", () => {
               { label: "Actively blocking revenue" },
             ],
           },
-          { type: "predicate", name: "refund", instructions: "Is the customer asking for a refund?" },
+          {
+            type: "predicate",
+            name: "refund",
+            instructions: "Is the customer asking for a refund?",
+            criteria: { true: "They want money back.", false: "Anything else." },
+          },
         ],
       })
       expect(requests[0]).toMatchObject({
         url: "https://openrouter.ai/api/v1/systemone",
         headers: { authorization: "Bearer openrouter-key" },
+        body: {
+          questions: {
+            refund: {
+              type: "noul",
+              instructions: "Is the customer asking for a refund?",
+              criteria: { true: "They want money back.", false: "Anything else." },
+            },
+          },
+        },
       })
       expect(result.answers.map((answer) => [answer.name, answer.type])).toEqual([
         ["department", "choice"],
@@ -551,6 +618,34 @@ describe("image and decision generation", () => {
           assets: { "<image-1>": { type: "image", format: "png", data_base64: "aW1hZ2U=" } },
         })
       expect(yield* sendImage("decide-override")).toMatchObject({ images: ["data:image/png;base64,aW1hZ2U="] })
+    }),
+  )
+
+  mediaIt.effect("routes a gemini-decisions catalog entry to the Google decisions entrypoint", () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      const generate = yield* Generate.Service
+      const result = yield* generate.decisions({
+        model: ref("decide-host", "decide-gemini"),
+        input: [
+          { type: "text", text: "Is this a photo?" },
+          { type: "file", data: "aW1hZ2U=", mime: "image/png" },
+        ],
+        questions: [{ type: "predicate", name: "photo", instructions: "Is this a photo?" }],
+      })
+      expect(requests[0]).toMatchObject({
+        url: "https://gemini.test/v1beta/decisions",
+        body: {
+          model: "decide-gemini",
+          input: [
+            { type: "text", text: "Is this a photo?" },
+            { type: "image", mime_type: "image/png", data: "aW1hZ2U=" },
+          ],
+          questions: { photo: { type: "noul", instructions: "Is this a photo?" } },
+        },
+      })
+      expect(result.answers).toEqual([{ type: "predicate", name: "photo", probability: 0.8 }])
+      expect(result.tokens).toEqual({ input: 12, output: 0 })
     }),
   )
 
@@ -632,6 +727,15 @@ function decisionCatalog() {
             "decide-state": model("decide-state", { media_input: "state" }),
             "decide-unknown": model("decide-unknown", { media_input: "somewhere_new" }),
             "decide-override": model("decide-override", { media_input: "state" }),
+            "decide-gemini": {
+              ...model("decide-gemini"),
+              api: {
+                "gemini-decisions": {
+                  base_url: "https://gemini.test/v1beta",
+                  sdk: { opencodeai: "@opencode/ai/providers/google/decisions" },
+                },
+              },
+            },
           },
         },
       }),

@@ -44,7 +44,11 @@ export async function completeGroupBoundary(input: {
   }
 }
 
-export function createSessionRows(sessionID: Accessor<string>, onSynced?: (sessionID: string) => void) {
+export function createSessionRows(
+  sessionID: Accessor<string>,
+  onSynced?: (sessionID: string) => void,
+  beforePublish?: () => void,
+) {
   const data = useData()
   const client = useClient()
   const config = useConfig()
@@ -62,8 +66,11 @@ export function createSessionRows(sessionID: Accessor<string>, onSynced?: (sessi
     )
     const visible = queued.size === 0 ? messages : messages.filter((message) => !queued.has(message.id))
     const boundary = revertBoundary()
+    // IDs don't follow the transcript: a queued or steered prompt keeps the ID it was admitted with and moves to the end
+    // on delivery, so hide from the boundary's place. Only a boundary that isn't loaded falls back to IDs.
+    const cut = boundary ? visible.findIndex((message) => message.id === boundary) : -1
     const rows = reduceSessionRows(
-      boundary ? visible.filter((message) => message.id < boundary) : visible,
+      !boundary ? visible : cut === -1 ? visible.filter((message) => message.id < boundary) : visible.slice(0, cut),
       inputs,
       turnTokens(),
       verbosity(),
@@ -131,7 +138,7 @@ export function createSessionRows(sessionID: Accessor<string>, onSynced?: (sessi
             rows,
             messages: () => data.session.message.list(id).length,
             more: () => data.session.message.more(id),
-            loadMore: () => data.session.message.loadMore(id),
+            loadMore: () => data.session.message.loadMore(id, { beforePublish }),
             active: () => sessionID() === id,
           }).catch(() => undefined)
           if (sessionID() === id) onSynced?.(id)

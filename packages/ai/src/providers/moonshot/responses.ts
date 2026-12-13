@@ -1,16 +1,6 @@
-import type { ProviderPackage } from "../../provider-package.js"
-import { Moonshot } from "../moonshot.js"
+import { Provider } from "../../provider.js"
+import { moonshot } from "../moonshot.js"
 
-export type Settings = Moonshot.Settings<Moonshot.ResponsesOptionsInput>
+export type Settings = Provider.SettingsOf<typeof moonshot, "responses">
 
-export const model: ProviderPackage.Model<Settings, Moonshot.ResponsesOptionsInput> = (
-  modelID,
-  { apiKey, baseURL, body, headers, ...providerOptions }: Settings = {},
-) =>
-  Moonshot.configure({
-    apiKey,
-    baseURL,
-    headers,
-    http: body === undefined ? undefined : { body },
-    providerOptions,
-  }).responses(modelID)
+export const model = Provider.entrypoint(moonshot, { api: "responses" })

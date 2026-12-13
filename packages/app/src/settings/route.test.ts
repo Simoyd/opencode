@@ -12,6 +12,7 @@ describe("settings route", () => {
   test("round trips root pages, the selected server, and project pages", () => {
     const root: SettingsView = { type: "root", tab: "appearance" }
     const models: SettingsView = { type: "root", tab: "models", server: "wsl:Debian" }
+    const roles: SettingsView = { type: "root", tab: "roles", server: "wsl:Debian" }
     // Preferences with a selected server names its tab, which a link to the old server page lacks.
     const preferences: SettingsView = { type: "root", tab: "general", server: "wsl:Debian" }
 
@@ -25,6 +26,7 @@ describe("settings route", () => {
 
     expect(parse(root)).toEqual({ ...root, server: undefined, subtab: undefined })
     expect(parse(models)).toEqual({ ...models, subtab: undefined })
+    expect(parse(roles)).toEqual({ ...roles, subtab: undefined })
     expect(settingsViewUrl(preferences)).toBe("/settings?server=wsl%3ADebian&tab=general")
     expect(parse(preferences)).toEqual({ ...preferences, subtab: undefined })
     expect(parse(project)).toEqual(project)
@@ -68,8 +70,8 @@ describe("settings route", () => {
 
   test("keeps a restored server selection until the server lists load, then drops a removed one", () => {
     const view: SettingsView = { type: "root", tab: "models", server: "wsl:Debian" }
-    const local = { key: "local", connected: true, starting: false }
-    const wsl = { key: "wsl:Debian", connected: false, starting: true }
+    const local = { key: "local", availability: "ready" as const }
+    const wsl = { key: "wsl:Debian", availability: "starting" as const }
 
     expect(settingsViewRedirect({ view, loaded: false, servers: [local] })).toBeUndefined()
     expect(settingsViewRedirect({ view, loaded: true, servers: [local, wsl] })).toBeUndefined()
@@ -80,24 +82,20 @@ describe("settings route", () => {
     })
   })
 
-  test("keeps a project page while its server starts", () => {
+  test("keeps a project page while its server starts and leaves it for a signed-out or unreachable one", () => {
     const view: SettingsView = { type: "project", server: "wsl:Debian", project: "/work", tab: "general" }
-    const local = { key: "local", connected: true, starting: false }
+    const local = { key: "local", availability: "ready" as const }
 
-    expect(
-      settingsViewRedirect({
-        view,
-        loaded: true,
-        servers: [local, { key: "wsl:Debian", connected: false, starting: true }],
-      }),
-    ).toBeUndefined()
-    expect(
-      settingsViewRedirect({
-        view,
-        loaded: true,
-        servers: [local, { key: "wsl:Debian", connected: false, starting: false }],
-      }),
-    ).toEqual({ type: "root", tab: "projects", server: "wsl:Debian" })
+    for (const availability of ["ready", "starting"] as const)
+      expect(
+        settingsViewRedirect({ view, loaded: true, servers: [local, { key: "wsl:Debian", availability }] }),
+      ).toBeUndefined()
+
+    // An HTTP server that answers 401 or not at all used to keep the route and render a blank page.
+    for (const availability of ["unauthorized", "unreachable"] as const)
+      expect(
+        settingsViewRedirect({ view, loaded: true, servers: [local, { key: "wsl:Debian", availability }] }),
+      ).toEqual({ type: "root", tab: "projects", server: "wsl:Debian" })
     expect(settingsViewRedirect({ view, loaded: true, servers: [local] })).toEqual({ type: "root", tab: "projects" })
   })
 

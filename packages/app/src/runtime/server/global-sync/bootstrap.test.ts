@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { QueryClient } from "@tanstack/solid-query"
-import { OpenCode } from "@opencode/client/promise"
+import { OpenCode, type LocationGetInput } from "@opencode/client/promise"
 import { createStore } from "solid-js/store"
 import { bootstrapGlobal, inferHomeDirectory, loadPathQuery, loadProjectsQuery } from "./bootstrap"
 import { ServerScope } from "@/runtime/server/scope"
@@ -35,7 +35,6 @@ test("bootstraps projects through the native store setter and preserves subseque
     project: [],
     provider_auth: {},
     config: {},
-    reload: undefined,
   })
 
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -95,6 +94,16 @@ test("recovers project metadata after the connection to the server is dropped", 
   })
 
   const transport = createServerTransport({ http: { url: `http://127.0.0.1:${server.port}` } })
+  const originalSetTimeout = globalThis.setTimeout
+
+  const fastRetryTimeout = (fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+    const delay = ms ?? 0
+
+    return originalSetTimeout(fn, delay >= 400 && delay <= 1_200 ? 0 : ms, ...args)
+  }
+
+  // SAFETY: test-only wrapper preserving the setTimeout signature while collapsing retry() backoff (500ms / 1000ms).
+  globalThis.setTimeout = Object.assign(fastRetryTimeout, originalSetTimeout) as typeof setTimeout
 
   try {
     const result = await new QueryClient({ defaultOptions: { queries: { retry: false } } }).fetchQuery(
@@ -106,6 +115,7 @@ test("recovers project metadata after the connection to the server is dropped", 
     expect(requests.filter((method) => method === "GET")).toHaveLength(1)
     expect(result).toMatchObject([{ id: "project", worktree: "/repo" }])
   } finally {
+    globalThis.setTimeout = originalSetTimeout
     server.stop(true)
   }
 })
@@ -114,14 +124,16 @@ describe("query keys", () => {
   test("partitions identical directories by server scope and loads current location metadata", async () => {
     const calls: unknown[] = []
 
+    // SAFETY: the path query reads only `directory` and `project.directory` from the location it gets.
     const location = {
-      get: async (input: unknown) => {
+      get: async (input?: LocationGetInput) => {
         calls.push(input)
 
         return { directory: "/repo/subpath", project: { id: "project", directory: "/repo" } }
       },
     } as ServerApi["location"]
 
+    // SAFETY: a remote server's scope is its origin string, which is how the app scopes it.
     const remote = "https://debian.example" as typeof ServerScope.local
 
     expect([...loadPathQuery(ServerScope.local, "/repo", location).queryKey]).toEqual(["local", "/repo", "path"])

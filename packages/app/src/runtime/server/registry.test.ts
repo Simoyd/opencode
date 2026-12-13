@@ -19,6 +19,7 @@ function serverSchema() {
     hidden: {},
     lastProjectID: {},
     usedProjectIDs: {},
+    closedProjectIDs: {},
     hostnames: {},
     projects: {},
   })
@@ -55,7 +56,7 @@ test("startup auth_token credentials override a persisted same-url server; witho
   })
 
   expect(kept).toHaveLength(1)
-  expect(kept[0]?.http).toEqual({ url, password: "saved" })
+  expect(kept[0] && ServerConnection.http(kept[0])).toEqual({ url, password: "saved" })
   expect(kept[0]?.type === "http" ? kept[0].authToken : true).toBeUndefined()
 })
 
@@ -68,18 +69,14 @@ test("treats WSL and mismatched-port loopback servers as remote connections", ()
         type: "plugin",
         key: "wsl:Debian",
         plugin: "wsl",
-        state: "ready",
-        connecting: false,
-        authenticationRequired: false,
+        status: { type: "ready", http: { url: "http://127.0.0.1:4097" } },
+        authenticate: () => false,
         managed: false,
-        http: { url: "http://127.0.0.1:4097" },
       },
       windowsSidecar,
     ),
   ).toBe(false)
-  expect(
-    ServerConnection.local({ type: "sidecar", variant: "base", http: { url: windowsSidecar } }),
-  ).toBe(true)
+  expect(ServerConnection.local({ type: "sidecar", variant: "base", http: { url: windowsSidecar } })).toBe(true)
   expect(ServerConnection.local({ type: "http", http: { url: "http://localhost:28894" } }, windowsSidecar)).toBe(true)
   expect(ServerConnection.local({ type: "http", http: { url: "http://[::1]:28894" } }, windowsSidecar)).toBe(true)
   expect(ServerConnection.local({ type: "http", http: { url: "http://localhost:4096" } }, windowsSidecar)).toBe(false)
@@ -153,4 +150,24 @@ test("used and last projects follow dynamic server scopes, and migration consume
   expect(store.projects).toEqual({ other: [{ worktree: "/b" }] })
   expect(store.lastProjectID).toEqual({ local: "a", [props.server]: "remote-project" })
   expect(store.usedProjectIDs).toEqual({ local: ["a"], [props.server]: ["remote-project"] })
+  expect(projects.closed()).toEqual(["b"])
+  expect(store.closedProjectIDs).toEqual({ local: ["b"] })
+})
+
+test("closing a project keeps it closed until it is used again", () => {
+  const [store, setStore] = createStore(Schema.decodeUnknownSync(serverSchema())({}))
+
+  const projects = createServerProjects({ store, setStore, scope: () => ServerScope.local })
+
+  projects.touch("a")
+  projects.use(["b"])
+  projects.hide(["a", "b"])
+  projects.hide(["a"])
+  expect(projects.used()).toEqual([])
+  expect(projects.closed()).toEqual(["a", "b"])
+  projects.touch("a")
+  expect(projects.used()).toEqual(["a"])
+  expect(projects.closed()).toEqual(["b"])
+  projects.use(["b"])
+  expect(projects.closed()).toEqual([])
 })

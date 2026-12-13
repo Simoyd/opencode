@@ -1,20 +1,13 @@
-import type { ProviderPackage } from "../provider-package.js"
-import { OpenAIChat } from "../protocols/openai-chat.js"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
-import { MetaResponses } from "../protocols/meta-responses.js"
-import { MetaMessages } from "../protocols/meta-messages.js"
 import { MetaImages } from "../protocols/meta-images.js"
-import { AuthOptions, type ProviderAuthOption } from "../route/auth-options.js"
-import { Route, type RouteDefaultsInput } from "../route/client.js"
-import { Endpoint } from "../route/endpoint.js"
-import { MediaRoute } from "../route/media.js"
-import { ProviderID, ToolDefinition, type ModelID, type OpenString } from "../schema/index.js"
-import type { OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
+import { MetaMessages } from "../protocols/meta-messages.js"
+import { MetaResponses } from "../protocols/meta-responses.js"
+import { OpenAIChat } from "../protocols/openai-chat.js"
+import { Provider } from "../provider.js"
+import { ToolDefinition, type OpenString } from "../schema/index.js"
+import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
-export const id = ProviderID.make("meta")
-const baseURL = "https://api.meta.ai/v1"
-
-export type ProviderOptionsInput = OpenResponsesProviderOptionsInput &
+export type NativeOptionsInput = OpenResponsesNativeOptionsInput &
   Pick<AnthropicMessages.OptionsInput, "thinking" | "effort">
 export type MessagesOptionsInput = Pick<
   AnthropicMessages.OptionsInput,
@@ -74,101 +67,27 @@ export const imageGeneration = (options: ImageGenerationOptions = {}) =>
     },
   })
 
-export type Config = Omit<RouteDefaultsInput, "providerOptions"> &
-  ProviderAuthOption<"optional"> & {
-    readonly baseURL?: string
-    readonly providerOptions?: ProviderOptionsInput
-  }
-
-export type Settings = ProviderPackage.Settings &
-  ProviderOptionsInput & {
-    readonly apiKey?: string
-    readonly baseURL?: string
-  }
-
-const responsesRoute = Route.make({
-  id: "meta-responses",
-  provider: id,
-  providerMetadataKey: "meta",
-  protocol: MetaResponses.protocol,
-  endpoint: Endpoint.path("/responses", { baseURL }),
-  // Meta Responses does not support WebSocket upgrades; always use HTTP/SSE.
-  transport: MetaResponses.httpTransport,
-  defaults: { providerOptions: { store: false, include: ["reasoning.encrypted_content"] } },
+export const meta = Provider.make({
+  id: "meta",
+  baseURL: "https://api.meta.ai/v1",
+  auth: Provider.apiKey("META_API_KEY"),
+  apis: {
+    language: [
+      MetaResponses.api.with<OpenResponsesNativeOptionsInput>({ options: statelessResponses }),
+      OpenAIChat.api.with<OpenResponsesNativeOptionsInput>({
+        compatibility: { maxTokensField: "max_completion_tokens" },
+        capabilities: { cache: { affinity: true } },
+      }),
+      MetaMessages.api.with<MessagesOptionsInput>({
+        options: { native: { thinking: { type: "adaptive", display: "omitted" } } },
+      }),
+    ],
+    image: MetaImages.api,
+  },
 })
 
-const chatRoute = Route.make({
-  id: "meta-chat",
-  provider: id,
-  providerMetadataKey: "meta",
-  protocol: OpenAIChat.protocol,
-  endpoint: Endpoint.path("/chat/completions", { baseURL }),
-  framing: OpenAIChat.framing,
-})
+export type Settings = Provider.SettingsOf<typeof meta>
 
-const messagesRoute = Route.make({
-  id: "meta-messages",
-  provider: id,
-  providerMetadataKey: "meta",
-  protocol: MetaMessages.protocol,
-  endpoint: Endpoint.path("/messages", { baseURL }),
-  framing: AnthropicMessages.framing,
-  defaults: { providerOptions: { thinking: { type: "adaptive", display: "omitted" } } },
-})
-
-export const routes = [responsesRoute, chatRoute, messagesRoute]
-
-export const configure = (input: Config = {}) => {
-  const { apiKey: _apiKey, auth: _auth, baseURL: endpoint, ...defaults } = input
-  const options = {
-    ...defaults,
-    endpoint: { baseURL: endpoint ?? baseURL },
-    auth: AuthOptions.bearer(input, "META_API_KEY"),
-  }
-  const configuredResponses = responsesRoute.with(options)
-  const configuredChat = chatRoute.with(options)
-  const configuredMessages = messagesRoute.with(options)
-  const responses = (modelID: string | ModelID) =>
-    configuredResponses.model<OpenResponsesProviderOptionsInput>({ id: modelID })
-  const chat = (modelID: string | ModelID) =>
-    configuredChat.model<OpenResponsesProviderOptionsInput>({
-      id: modelID,
-      compatibility: { maxTokensField: "max_completion_tokens", supportsPromptCacheKey: true },
-    })
-  const messages = (modelID: string | ModelID) =>
-    configuredMessages.model<MessagesOptionsInput>({
-      id: modelID,
-    })
-  const media = MediaRoute.deployment(input, options.auth)
-  const image = (modelID: string | ModelID) => MetaImages.model({ ...media, id: modelID })
-  return { id, model: responses, responses, chat, messages, image, configure }
-}
-
-export const provider = configure()
-export const responses = provider.responses
-export const chat = provider.chat
-export const messages = provider.messages
-export const image = provider.image
-
-export const model: ProviderPackage.Model<Settings, OpenResponsesProviderOptionsInput> = (modelID, settings) =>
-  fromSettings(settings).responses(modelID)
-
-export const chatModel: ProviderPackage.Model<Settings, OpenResponsesProviderOptionsInput> = (modelID, settings) =>
-  fromSettings(settings).chat(modelID)
-
-export const messagesModel: ProviderPackage.Model<Settings, MessagesOptionsInput> = (modelID, settings) =>
-  fromSettings(settings).messages(modelID)
-
-export const imageModel = (modelID: string, settings?: Settings) => fromSettings(settings).image(modelID)
-
-function fromSettings({ apiKey, baseURL, body, headers, ...providerOptions }: Settings = {}) {
-  return configure({
-    apiKey,
-    baseURL,
-    headers,
-    http: body === undefined ? undefined : { body },
-    providerOptions,
-  })
-}
+export const model = Provider.entrypoint(meta)
 
 export * as Meta from "./meta.js"

@@ -1,12 +1,13 @@
+import { TestAI } from "@opencode/ai/testing"
 import { describe, expect, test } from "bun:test"
-import { LanguageModel, LLMClient, LLMEvent } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { LanguageModel, StreamEvent } from "@opencode/ai/effect"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { ConfigNormalize } from "@opencode/core/config/normalize"
-import { ConfigCompactionPlugin } from "@opencode/core/config/plugin/compaction"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
+import { Flag } from "@opencode/core/flag"
 import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
@@ -17,6 +18,7 @@ import { Agent } from "@opencode/core/agent"
 import { Location } from "@opencode/core/location"
 import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
+import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { ConfigCompaction } from "@opencode/schema/config/compaction"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { Money } from "@opencode/schema/money"
@@ -29,7 +31,7 @@ import { drain } from "../lib/clock"
 const model = LanguageModel.make({
   id: "test-model",
   provider: "test-provider",
-  route: OpenAIChat.route,
+  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
 const limit = { context: 100_000, output: 1_000 }
 const resolved = SessionRunnerModel.resolved(model, {
@@ -41,18 +43,21 @@ const config = Config.testLayer()
 const it = testEffect(
   Layer.merge(
     config,
-    AppNodeBuilder.build(LayerNode.group([SessionCompaction.node, SessionModelRequest.node, Config.node, Bus.node]), [
-      llmClient.replace(
-        Layer.mock(LLMClient.Service)({
-          stream: () => Stream.make(LLMEvent.textDelta({ id: "summary", text: "## Objective\n- summary" })),
-        }),
-      ),
-      Config.node.replace(config),
-      Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/tmp") })),
-    ]),
+    AppNodeBuilder.build(
+      LayerNode.group([SessionCompaction.node, SessionModelRequest.node, Config.node, Flag.node, Bus.node]),
+      [
+        aiClient.replace(
+          TestAI.layer({
+            stream: () => Stream.make(StreamEvent.textDelta({ id: "summary", text: "## Objective\n- summary" })),
+          }),
+        ),
+        Config.node.replace(config),
+        Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/tmp") })),
+      ],
+    ),
   ),
 )
-describe("ConfigCompactionPlugin.Plugin", () => {
+describe("ConfigObservers.compaction", () => {
   it.live("merges settings and reloads changed config", () =>
     Effect.gen(function* () {
       const compaction = yield* SessionCompaction.Service
@@ -78,7 +83,7 @@ describe("ConfigCompactionPlugin.Plugin", () => {
           }),
         }),
       ])
-      yield* ConfigCompactionPlugin.Plugin.effect(host({ event: { subscribe: () => bus.subscribe(Event.Updated) } }))
+      yield* ConfigObservers.compaction.effect(host({ event: { subscribe: () => bus.subscribe(Event.Updated) } }))
 
       expect(yield* due(nearInput)).toBe(false)
       const ended = yield* bus
@@ -105,6 +110,7 @@ describe("ConfigCompactionPlugin.Plugin", () => {
           inputID: SessionMessage.ID.make("msg_compaction_manual"),
         }),
       ).toEqual({ status: "completed" })
+      // The custom zero allowance still retains the latest exchange rather than enabling summary-only mode.
       expect(Option.getOrThrow(yield* Fiber.join(ended)).metadata?.keepID).toBe(messages[1].id)
 
       yield* config.setEntries([
@@ -185,10 +191,17 @@ test("native compaction settings preserve independent booleans, omission and zer
     for (const keep of [false, { tokens: 0 }]) {
       const compaction = { auto_continue, keep }
       expect(Schema.decodeUnknownSync(ConfigCompaction.Info)(compaction)).toMatchObject(compaction)
-      expect(ConfigNormalize.normalize({ compaction })).toMatchObject({ type: "normalized", encoded: { compaction }, diagnostics: [] })
+      expect(ConfigNormalize.normalize({ compaction })).toMatchObject({
+        type: "normalized",
+        encoded: { compaction },
+        diagnostics: [],
+      })
     }
   }
-  expect(ConfigNormalize.normalize({ compaction: {} })).toMatchObject({ type: "normalized", encoded: { compaction: {} } })
+  expect(ConfigNormalize.normalize({ compaction: {} })).toMatchObject({
+    type: "normalized",
+    encoded: { compaction: {} },
+  })
   for (const compaction of [{ auto_continue: "false" }, { keep: true }, { keep: { tokens: -1 } }]) {
     expect(Schema.decodeUnknownOption(ConfigCompaction.Info)(compaction)._tag).toBe("None")
     expect(ConfigNormalize.normalize({ compaction }).diagnostics).not.toHaveLength(0)
@@ -200,22 +213,40 @@ it.effect("reload switches summary-only pause back to omitted continuation and r
     const config = yield* Config.Test
     const bus = yield* Bus.Service
     const compaction = yield* SessionCompaction.Service
-    yield* config.setEntries([new Document({ type: "document", info: new Info({
-      compaction: new ConfigCompaction.Info({ auto_continue: false, keep: false }),
-    }) })])
-    yield* ConfigCompactionPlugin.Plugin.effect(host({ event: { subscribe: () => bus.subscribe(Event.Updated) } }))
-    const messages = ["Old", "Latest"].map((text) => SessionMessage.User.make({
-      id: SessionMessage.ID.create(), type: "user", text, time: { created: DateTime.makeUnsafe(0) },
-    }))
+    yield* config.setEntries([
+      new Document({
+        type: "document",
+        info: new Info({
+          compaction: new ConfigCompaction.Info({ auto_continue: false, keep: false }),
+        }),
+      }),
+    ])
+    yield* ConfigObservers.compaction.effect(host({ event: { subscribe: () => bus.subscribe(Event.Updated) } }))
+    const messages = ["Old", "Latest"].map((text) =>
+      SessionMessage.User.make({
+        id: SessionMessage.ID.create(),
+        type: "user",
+        text,
+        time: { created: DateTime.makeUnsafe(0) },
+      }),
+    )
     const run = Effect.gen(function* () {
-      const ended = yield* bus.subscribe(SessionEvent.Compaction.Ended).pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
-      const result = yield* compaction.compact({ reason: "manual", inputID: SessionMessage.ID.create(), context: { ...nearInput.context, messages } })
+      const ended = yield* bus
+        .subscribe(SessionEvent.Compaction.Ended)
+        .pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
+      const result = yield* compaction.compact({
+        reason: "manual",
+        inputID: SessionMessage.ID.create(),
+        context: { ...nearInput.context, messages },
+      })
       return { result, event: Option.getOrThrow(yield* Fiber.join(ended)) }
     })
     const paused = yield* run
     expect(paused.result).toEqual({ status: "completed", autoContinue: false })
     expect(paused.event.metadata?.keepID).toBeUndefined()
-    yield* config.setEntries([new Document({ type: "document", info: new Info({ compaction: new ConfigCompaction.Info({}) }) })])
+    yield* config.setEntries([
+      new Document({ type: "document", info: new Info({ compaction: new ConfigCompaction.Info({}) }) }),
+    ])
     yield* bus.publish(Event.Updated, {})
     yield* drain
     const defaults = yield* run

@@ -1,72 +1,28 @@
-import type { ProviderPackage } from "../provider-package.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
-import { AuthOptions, type ProviderAuthOption } from "../route/auth-options.js"
-import { Route, type RouteDefaultsInput } from "../route/client.js"
-import { Endpoint } from "../route/endpoint.js"
-import { ProviderID, type ModelID } from "../schema/index.js"
-import type { OpenAIProviderOptionsInput } from "./openai-options.js"
+import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
+import { Provider } from "../provider.js"
+import type { OpenAINativeOptionsInput } from "./openai-options.js"
 
-export const id = ProviderID.make("deepinfra")
-const baseURL = "https://api.deepinfra.com/v1/openai"
-
-export type Config = Omit<RouteDefaultsInput, "providerOptions"> &
-  ProviderAuthOption<"optional"> & {
-    readonly baseURL?: string
-    readonly providerOptions?: OpenAIProviderOptionsInput
-  }
-
-export type Settings = ProviderPackage.Settings &
-  OpenAIProviderOptionsInput & {
-    readonly apiKey?: string
-    readonly baseURL?: string
-  }
-
-export const route = Route.make({
-  id: "deepinfra-chat",
-  provider: id,
-  providerMetadataKey: "deepinfra",
-  protocol: OpenAIChat.protocol,
-  endpoint: Endpoint.path("/chat/completions", { baseURL }),
-  framing: OpenAIChat.framing,
-})
-
-export const routes = [route]
-
-export const configure = (input: Config = {}) => {
-  const { apiKey: _apiKey, auth: _auth, baseURL: endpoint, ...defaults } = input
-  const root = endpoint?.replace(/\/+$/, "")
-  const configured = route.with({
-    ...defaults,
-    endpoint: {
-      baseURL: root === undefined ? baseURL : root.endsWith("/openai") ? root : `${root}/openai`,
-    },
-    auth: AuthOptions.bearer(input, "DEEPINFRA_API_KEY"),
-  })
-  return {
-    id,
-    model: (modelID: string | ModelID) =>
-      configured.model<OpenAIProviderOptionsInput>({
-        id: modelID,
-        compatibility: {
-          maxTokensField: "max_tokens",
-          reasoningField: "reasoning_content",
-          supportsPromptCacheKey: true,
-        },
+/** DeepInfra serves the OpenAI API under `/openai`, which a custom `baseURL` gets when it lacks it. */
+export const deepinfra = ({ baseURL, ...settings }: Provider.Settings<OpenAINativeOptionsInput> = {}) => {
+  const root = baseURL?.replace(/\/+$/, "")
+  return Provider.make({
+    id: "deepinfra",
+    baseURL:
+      root === undefined ? "https://api.deepinfra.com/v1/openai" : root.endsWith("/openai") ? root : `${root}/openai`,
+    auth: Provider.apiKey("DEEPINFRA_API_KEY"),
+    apis: {
+      language: OpenAIChat.api.with<OpenAINativeOptionsInput>({
+        compatibility: { maxTokensField: "max_tokens", reasoningField: "reasoning_content" },
+        capabilities: { cache: { affinity: true } },
       }),
-    configure,
-  }
+      embedding: OpenAIEmbeddings.api,
+    },
+  })(settings)
 }
 
-export const provider = configure()
+export type Settings = Provider.SettingsOf<typeof deepinfra>
 
-export const model: ProviderPackage.Model<Settings, OpenAIProviderOptionsInput> = (
-  modelID,
-  { apiKey, baseURL, body, headers, ...providerOptions }: Settings = {},
-) =>
-  configure({
-    apiKey,
-    baseURL,
-    headers,
-    http: body === undefined ? undefined : { body },
-    providerOptions,
-  }).model(modelID)
+export const model = Provider.entrypoint(deepinfra)
+
+export * as DeepInfra from "./deepinfra.js"

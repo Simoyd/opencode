@@ -1,14 +1,17 @@
 import { onCleanup, onMount } from "solid-js"
-import { createStore } from "solid-js/store"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createBlobReference } from "@/runtime/persistence/drafts"
+import { dragOutText, draggingOut } from "@/runtime/platform/drag-out"
 import { uuid } from "@opencode/util/uuid"
 import type { ComposerPrompt } from "../types"
 import type { ImageAttachmentPart, PathAttachmentPart } from "../state"
+import { insertAttachmentMention, isAttachment } from "../prompt-parts"
 import type { AttachmentDestination } from "./destination"
 import { uploads } from "./uploads"
 
 type PromptTarget = {
+  /** The draft the prompt belongs to, which owns uploads started for it across composer remounts. */
+  scope?: object
   current: () => ComposerPrompt
   cursor: () => number | undefined
   set: (prompt: ComposerPrompt, cursor?: number) => void
@@ -40,6 +43,7 @@ export function createComposerAttachments(
     focusEditor: () => void
     addPart: (part: ComposerPrompt[number]) => boolean
     setDraggingType: (type: "image" | "@mention" | null) => void
+    shouldMentionPaste?: () => boolean
   },
 ) {
   const clearDrag = () => {
@@ -55,51 +59,106 @@ export function createComposerAttachments(
     return { prompt, cursor: prompt.cursor() ?? cursorPosition(editor) }
   }
 
-  // Uploads this composer started; they finish (or fail) even if the composer unmounts.
-  const [pending, setPending] = createStore<{ ids: string[] }>({ ids: [] })
+  // A composer without a draft scope owns its uploads itself.
+  const fallbackScope = {}
+  const scopeOf = (prompt = input.capture()) => prompt.scope ?? fallbackScope
+
+  type AddOptions = {
+    clipboard?: boolean
+    paste?: boolean
+    snapshot?: { text: string; cursor: number }
+  }
+
+  const canMentionPaste = (target: NonNullable<ReturnType<typeof capture>>, mime: string, options?: AddOptions) => {
+    if (!options?.paste || !mime.startsWith("image/")) return false
+
+    if (input.shouldMentionPaste && !input.shouldMentionPaste()) return false
+
+    if (!options.snapshot) return true
+    const cursor = target.prompt.cursor() ?? target.cursor
+
+    return inlineText(target.prompt.current()) === options.snapshot.text && cursor === options.snapshot.cursor
+  }
 
   // Media the model reads natively travels inline with the prompt, so its bytes live in the draft
   // store. Everything else, including text, reaches the model as a path on the server that its
   // tools open; those bytes never enter the store, and never get base64-encoded into the request.
-  const add = async (file: File, target = capture(), clipboard = false) => {
+  const add = async (file: File, target = capture(), options?: AddOptions) => {
     if (!target) return false
     const mime = await attachmentMime(file)
     const destination = input.destination()
 
-    if (native(mime, destination.input) && file.size <= MAX_INLINE_BYTES) return addInline(file, mime, target, clipboard)
+    if (native(mime, destination.input) && file.size <= MAX_INLINE_BYTES) return addInline(file, mime, target, options)
     const sourcePath = input.getPathForFile?.(file) || undefined
 
-    if (destination.local && sourcePath) return addPath(target, { filename: file.name, mime, path: sourcePath })
-    void stage(file, mime, target, destination)
+    if (destination.local && sourcePath)
+      return addPath(target, { filename: file.name, mime, path: sourcePath }, options)
+
+    const snapshot = options?.paste
+      ? { text: inlineText(target.prompt.current()), cursor: target.prompt.cursor() ?? target.cursor }
+      : undefined
+
+    void stage(file, mime, target, destination, options ? { ...options, snapshot } : undefined)
 
     return true
   }
 
-  const addInline = async (file: File, mime: string, target: NonNullable<ReturnType<typeof capture>>, clipboard: boolean) => {
+  const commitAttachment = (
+    target: NonNullable<ReturnType<typeof capture>>,
+    attachment: ImageAttachmentPart | PathAttachmentPart,
+    options?: AddOptions,
+  ) => {
+    const next = [...target.prompt.current(), attachment]
+    const cursor = target.prompt.cursor() ?? target.cursor
+
+    if (canMentionPaste(target, attachment.mime, options)) {
+      const inserted = insertAttachmentMention(next, cursor, attachment)
+      target.prompt.set(inserted.prompt, inserted.cursor)
+
+      return
+    }
+
+    target.prompt.set(next, cursor)
+  }
+
+  const addInline = async (
+    file: File,
+    mime: string,
+    target: NonNullable<ReturnType<typeof capture>>,
+    options?: AddOptions,
+  ) => {
     const blob = input.store ? await input.store(file) : await createBlobReference(file)
     const sourcePath = input.getPathForFile?.(file) || undefined
 
     // Native clipboard images arrive with a fresh timestamped filename on every paste, so identical
     // clipboard content is matched on bytes alone.
-    const duplicate = target.prompt
+    const existing = target.prompt
       .current()
-      .some(
-        (part) =>
+      .find(
+        (part): part is ImageAttachmentPart =>
           part.type === "image" &&
           part.blob.id === blob.id &&
           (sourcePath
             ? part.sourcePath === sourcePath
-            : !part.sourcePath && (clipboard || part.filename === file.name)),
+            : !part.sourcePath && (options?.clipboard || part.filename === file.name)),
       )
 
-    if (duplicate) {
+    if (existing) {
+      if (canMentionPaste(target, existing.mime, options)) {
+        const cursor = target.prompt.cursor() ?? target.cursor
+        const inserted = insertAttachmentMention(target.prompt.current(), cursor, existing)
+        target.prompt.set(inserted.prompt, inserted.cursor)
+
+        return true
+      }
+
       input.duplicate()
 
       return true
     }
 
     const attachment: ImageAttachmentPart = { type: "image", id: uuid(), filename: file.name, sourcePath, mime, blob }
-    target.prompt.set([...target.prompt.current(), attachment], target.cursor)
+    commitAttachment(target, attachment, options)
 
     return true
   }
@@ -107,14 +166,27 @@ export function createComposerAttachments(
   const addPath = (
     target: NonNullable<ReturnType<typeof capture>>,
     attachment: Pick<PathAttachmentPart, "filename" | "mime" | "path">,
+    options?: AddOptions,
   ) => {
-    if (target.prompt.current().some((part) => part.type === "path" && part.path === attachment.path)) {
+    const existing = target.prompt
+      .current()
+      .find((part): part is PathAttachmentPart => part.type === "path" && part.path === attachment.path)
+
+    if (existing) {
+      if (canMentionPaste(target, existing.mime, options)) {
+        const cursor = target.prompt.cursor() ?? target.cursor
+        const inserted = insertAttachmentMention(target.prompt.current(), cursor, existing)
+        target.prompt.set(inserted.prompt, inserted.cursor)
+
+        return true
+      }
+
       input.duplicate()
 
       return true
     }
 
-    target.prompt.set([...target.prompt.current(), { type: "path", id: uuid(), ...attachment }], target.prompt.cursor())
+    commitAttachment(target, { type: "path", id: uuid(), ...attachment }, options)
 
     return true
   }
@@ -124,32 +196,30 @@ export function createComposerAttachments(
     mime: string,
     target: NonNullable<ReturnType<typeof capture>>,
     destination: AttachmentDestination,
+    options?: AddOptions,
   ) => {
-    const id = uuid()
-    setPending("ids", (ids) => [...ids, id])
-
     const path = await uploads
-      .track({ id, filename: file.name, mime, size: file.size }, (report, signal) =>
-        destination.upload(file, report, signal),
+      .track(
+        { id: uuid(), scope: scopeOf(target.prompt), filename: file.name, mime, size: file.size },
+        (report, signal) => destination.upload(file, report, signal),
       )
       .catch((error) => {
         input.onUploadError(error)
 
         return undefined
       })
-      .finally(() => setPending("ids", (ids) => ids.filter((item) => item !== id)))
 
-    if (path) addPath(target, { filename: file.name, mime, path })
+    if (path) addPath(target, { filename: file.name, mime, path }, options)
   }
 
   // Callers start this without awaiting it, so a failure (for example a blob write on a full disk)
   // is reported through onError instead of escaping as an unhandled rejection.
-  const addAttachments = (files: File[], target = capture(), clipboard = false) =>
+  const addAttachments = (files: File[], target = capture(), options?: AddOptions) =>
     files
       .reduce(async (result, file) => {
         const previous = await result
 
-        return (await add(file, target, clipboard)) || previous
+        return (await add(file, target, options)) || previous
       }, Promise.resolve(false))
       .catch((error) => {
         input.onError(error)
@@ -175,7 +245,7 @@ export function createComposerAttachments(
     })
 
     if (files.length > 0) {
-      await addAttachments(files, target)
+      await addAttachments(files, target, { paste: true })
 
       return
     }
@@ -185,7 +255,7 @@ export function createComposerAttachments(
     if (input.readClipboardImage && !plainText) {
       const file = await input.readClipboardImage()
 
-      if (file && (await addAttachments([file], target, true))) return
+      if (file && (await addAttachments([file], target, { clipboard: true, paste: true }))) return
     }
 
     if (!plainText) return
@@ -213,7 +283,10 @@ export function createComposerAttachments(
     if (input.isDialogActive()) return
     event.preventDefault()
     clearDrag()
-    const plainText = event.dataTransfer?.getData("text/plain")
+
+    const plainText =
+      event.dataTransfer?.getData("text/plain") ||
+      dragOutText(Array.from(event.dataTransfer?.files ?? []).map((file) => input.getPathForFile?.(file) ?? ""))
 
     if (plainText?.startsWith("file:")) {
       const path = plainText.slice("file:".length)
@@ -235,9 +308,7 @@ export function createComposerAttachments(
     makeEventListener(document, "dragover", (event) => {
       if (input.isDialogActive()) return
       event.preventDefault()
-
-      if (event.dataTransfer?.types.includes("Files")) input.setDraggingType("image")
-      else if (event.dataTransfer?.types.includes("text/plain")) input.setDraggingType("@mention")
+      input.setDraggingType(dragType(event.dataTransfer))
     })
     makeEventListener(document, "dragleave", (event) => {
       if (!input.isDialogActive() && !event.relatedTarget) clearDrag()
@@ -253,10 +324,8 @@ export function createComposerAttachments(
     handlePaste,
     handleDrop,
     /** Uploads still in flight for this composer; sending waits for them. */
-    pending: () => uploads.items().filter((item) => pending.ids.includes(item.id)),
-    cancel(id: string) {
-      uploads.items().find((item) => item.id === id)?.cancel()
-    },
+    pending: () => uploads.forScope(scopeOf()),
+    cancel: (id: string) => uploads.cancel(id),
     pick(fallback: () => void, done: () => void) {
       if (!input.picker) {
         fallback()
@@ -270,6 +339,18 @@ export function createComposerAttachments(
         .catch(input.onError)
     },
   }
+}
+
+// Files from the system and file rows from the workspace tree (which also carry a file URL) drop as attachments.
+// A text selection carries neither, so dragging it shows no dropzone.
+function dragType(data: DataTransfer | null) {
+  if (draggingOut()) return "@mention"
+
+  if (data?.types.includes("Files")) return "image"
+
+  if (data?.types.includes("text/uri-list")) return "@mention"
+
+  return null
 }
 
 const imageMimes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
@@ -343,6 +424,10 @@ function cursorPosition(editor: HTMLElement) {
   before.setEnd(range.startContainer, range.startOffset)
 
   return before.toString().replace(/\u200B/g, "").length
+}
+
+function inlineText(prompt: ComposerPrompt) {
+  return prompt.map((part) => (isAttachment(part) ? "" : part.content)).join("")
 }
 
 function largePaste(text: string) {

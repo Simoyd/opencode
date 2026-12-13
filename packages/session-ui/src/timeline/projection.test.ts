@@ -5,7 +5,10 @@ import type {
   SessionMessageAssistantTool,
   SessionMessageInfo,
 } from "@opencode/client/promise"
+import { Predicate } from "effect"
 import { createStore } from "solid-js/store"
+import { subagentReport } from "../lab/current-session-fixtures"
+import { timelinePresets } from "./detail"
 import {
   createTimelineProjection,
   reasoningHeading,
@@ -254,6 +257,80 @@ describe("reuseTimelineRows", () => {
 })
 
 describe("createTimelineProjection", () => {
+  // Rows under a report stand one step below it: the turn's first group, a group a grouped notice starts, and the
+  // first group of a page that starts at a report.
+  test("every activity row under a report is spaced from it", () => {
+    const compact = timelinePresets.find((preset) => preset.id === "compact")!.value
+
+    const spacingUnderReports = (messages: SessionMessageInfo[]) => {
+      const rows = createTimelineProjection({
+        sessionMessages: messages,
+        status: { type: "idle" },
+        reasoningMode: "full",
+        timelineDetail: compact,
+      }).rows
+
+      return rows.flatMap((row, index) =>
+        Predicate.isTagged(rows[index - 1], "Notice") && Predicate.isTagged(row, "AssistantPart") ? [row.spacing] : [],
+      )
+    }
+
+    const prompt = { id: "user", type: "user", text: "Go", time: { created: 0 } } satisfies SessionMessageInfo
+
+    const report = (id: string, created: number) =>
+      subagentReport(id, created, {
+        childID: `child-${id}`,
+        agent: "general",
+        state: "completed",
+        description: "Trace the bug",
+        body: "Found it.",
+      })
+
+    const step = (id: string, created: number): SessionMessageAssistant => ({
+      id,
+      type: "assistant",
+      agent: "build",
+      model: { id: "model", providerID: "provider" },
+      content: [
+        {
+          id: `${id}-read`,
+          type: "tool",
+          name: "read",
+          state: { status: "completed", input: {}, content: [{ type: "text", text: "" }], metadata: {} },
+          time: { created },
+        },
+      ],
+      time: { created, completed: created },
+    })
+
+    // A background script's report is grouped, so it starts the group the calls after it join.
+    const script = {
+      id: "script",
+      type: "synthetic",
+      text: "Script finished",
+      description: "Script",
+      metadata: { source: "codemode", state: "completed", jobID: "job" },
+      time: { created: 3 },
+    } satisfies SessionMessageInfo
+
+    expect(spacingUnderReports([prompt, report("report", 1), step("first", 2)])).toEqual(["content"])
+    // A page of history that starts at the report, before its prompt has loaded.
+    expect(spacingUnderReports([report("report", 1), step("first", 2)])).toEqual(["content"])
+    expect(spacingUnderReports([prompt, step("before", 1), report("report", 2), script, step("after", 4)])).toEqual([
+      "content",
+    ])
+
+    // A divider keeps its own room: the row under it takes none.
+    const switched = {
+      id: "switched",
+      type: "model-switched",
+      model: { id: "other", providerID: "provider" },
+      time: { created: 1 },
+    } satisfies SessionMessageInfo
+
+    expect(spacingUnderReports([prompt, switched, step("first", 2)])).toEqual([undefined])
+  })
+
   test("builds current message, parent, context, and row indexes", () => {
     const selectedModel = { id: "selected", providerID: "provider" } satisfies ModelRef
     const assistantModel = { id: "assistant", providerID: "provider", variant: "fast" } satisfies ModelRef
@@ -302,58 +379,6 @@ describe("createTimelineProjection", () => {
     expect(result.messageLastRowIndex.get("user-1")).toBe(3)
     expect(result.lastAssistantGroupKey.get("user-1")).toBe("part:assistant-1:assistant-1:text:0")
     expect(result.rowByKey.get("user-message:user-1")).toBe(result.rows[2])
-  })
-
-  test("indexes the agent and model each prompt's predecessor chose, ignoring later switches in its turn", () => {
-    const first = { id: "first", providerID: "provider" } satisfies ModelRef
-    const second = { id: "second", providerID: "provider", variant: "high" } satisfies ModelRef
-
-    const messages = [
-      { id: "user-1", type: "user", text: "first", time: { created: 1 } },
-      {
-        id: "assistant-1",
-        type: "assistant",
-        agent: "build",
-        model: first,
-        content: [{ type: "text", text: "answer" }],
-        time: { created: 2, completed: 3 },
-      },
-      // A steer's selection reconfigures the running turn before the steer is delivered.
-      { id: "model", type: "model-switched", model: second, time: { created: 4 } },
-      {
-        id: "assistant-2",
-        type: "assistant",
-        agent: "build",
-        model: second,
-        content: [{ type: "text", text: "more" }],
-        time: { created: 5, completed: 6 },
-      },
-      {
-        id: "user-2",
-        type: "user",
-        text: "steer",
-        metadata: { agent: "build", model: { modelID: "second", providerID: "provider", variant: "high" } },
-        time: { created: 7 },
-      },
-      {
-        id: "user-3",
-        type: "user",
-        text: "another steer",
-        metadata: { agent: "plan", model: { modelID: "second", providerID: "provider", variant: "high" } },
-        time: { created: 8 },
-      },
-    ] satisfies SessionMessageInfo[]
-
-    const result = createTimelineProjection({
-      sessionMessages: messages,
-      status: { type: "busy" },
-      reasoningMode: "full",
-    })
-
-    expect(result.previousSelectionByID.has("user-1")).toBe(false)
-    // Without metadata, the first prompt chose what its first reply ran with, not the switch a later steer made.
-    expect(result.previousSelectionByID.get("user-2")).toEqual({ agent: "build", model: first })
-    expect(result.previousSelectionByID.get("user-3")).toEqual({ agent: "build", model: second })
   })
 
   test("reuses a stable projected row array", () => {

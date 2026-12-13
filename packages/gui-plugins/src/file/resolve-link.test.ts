@@ -58,6 +58,8 @@ describe("parseFileLink", () => {
     ["a%2520b.ts", "a%2520b.ts", undefined],
     ["C:/foo/../../x.ts", "C:/x.ts", undefined],
     ["file:///C:/tmp/demo%20file.ts:12", "C:/tmp/demo file.ts", { start: 12, end: 12 }],
+    ["skill://opencode/SKILL.md", "skill://opencode/SKILL.md", undefined],
+    ["skill://guide/references/style.md:12", "skill://guide/references/style.md", { start: 12, end: 12 }],
   ])("parses %s", (href, expectedPath, expectedSelection) => {
     const parsed = parseFileLink(href)
     expect(parsed.path).toBe(expectedPath)
@@ -82,7 +84,7 @@ describe("findFileLink", () => {
 
 describe("checkFileLinkExists", () => {
   test("confirms indexed and absolute files without reading them", async () => {
-    const onDisk = new Set(["C:/tmp/out.html"])
+    const onDisk = new Set(["C:/tmp/out.html", "win:C:/tmp/out.html"])
     const signal = new AbortController().signal
 
     const check = (href: string) =>
@@ -105,8 +107,26 @@ describe("checkFileLinkExists", () => {
     expect(await check("Interaction.ts")).toBe(false)
     expect(await check("C:/tmp/out.html")).toBe(true)
     expect(await check("C:/tmp/missing.html")).toBe(false)
+    expect(await check("win:C:\\tmp\\out.html:3")).toBe(true)
+    expect(await check("win:C:/tmp/missing.html")).toBe(false)
     expect(await check("~/README.md")).toBe(false)
     expect(await check("\\\\host\\share\\x.ts")).toBe(false)
     expect(await check("console.log")).toBe(false)
+  })
+
+  test("checks a home path once the files API expands it", async () => {
+    const check = (href: string) =>
+      checkFileLinkExists({
+        files: {
+          ...files,
+          exists: async (path: string) => path === "/Users/me/Downloads/clip.mp4",
+          resolve: (path: string) => path.replace(/^~/, "/Users/me"),
+        },
+        href,
+        signal: new AbortController().signal,
+      })
+
+    expect(await check("~/Downloads/clip.mp4")).toBe(true)
+    expect(await check("~/Downloads/missing.mp4")).toBe(false)
   })
 })

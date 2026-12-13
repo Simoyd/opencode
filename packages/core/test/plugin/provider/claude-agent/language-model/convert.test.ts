@@ -28,6 +28,22 @@ describe("Claude conversions", () => {
     expect(unknown.some((part) => part.type === "tool-call" || part.type === "finish")).toBe(false)
   })
 
+  test("a step's finish carries the plan usage Claude Code reported during it", () => {
+    const recorded = Recorder.load("tools").find(
+      (line) => line.from === "claude" && line.message.type === "rate_limit_event",
+    )
+    if (recorded?.from !== "claude" || recorded.message.type !== "rate_limit_event")
+      throw new Error("Expected a recorded rate limit event")
+    expect(firstToolReply(TestTools.tools).at(-1)).toMatchObject({
+      type: "finish",
+      providerMetadata: { "claude-agent": { rateLimit: recorded.message.rate_limit_info } },
+    })
+    expect(ConvertClaudeStream.make([])(Recorder.result("text")).at(-1)).toMatchObject({
+      type: "finish",
+      providerMetadata: undefined,
+    })
+  })
+
   test("utility calls keep system instructions separate from conversation content and omit thinking", () => {
     const prompt: LanguageModelV3Prompt = [
       { role: "system", content: "Summarize this conversation." },
@@ -63,16 +79,21 @@ describe("Claude conversions", () => {
         role: "user",
         content: [
           { type: "text", text: "/compact @README.md are literal text" },
-          { type: "file", mediaType: "image/png", data: bytes },
-          { type: "file", mediaType: "application/pdf", data: "cGRm" },
+          { type: "file", mediaType: "image/png", data: bytes, filename: "chart.png" },
+          { type: "file", mediaType: "application/pdf", data: "cGRm", filename: "report.pdf" },
           { type: "file", mediaType: "image/jpeg", data: new URL("https://example.com/photo.jpg") },
         ],
       },
     ])
     expect(blocks).toEqual([
       { type: "text", text: "/compact @README.md are literal text" },
+      { type: "text", text: "Attached image: chart.png" },
       { type: "image", source: { type: "base64", media_type: "image/png", data: "AQID" } },
-      { type: "document", source: { type: "base64", media_type: "application/pdf", data: "cGRm" } },
+      {
+        type: "document",
+        source: { type: "base64", media_type: "application/pdf", data: "cGRm" },
+        title: "report.pdf",
+      },
       { type: "image", source: { type: "url", url: "https://example.com/photo.jpg" } },
     ])
   })

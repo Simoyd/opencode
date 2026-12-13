@@ -3,6 +3,7 @@ import type { WorkspaceDefaultDestination, WorkspaceLastUsed } from "@/settings/
 import type { SessionInfo, WorktreeDirectory } from "@opencode/client/promise"
 
 type WorkspaceProject = {
+  id?: string
   worktree: string
   sandboxes?: readonly string[]
   worktrees?: readonly WorktreeDirectory[]
@@ -63,21 +64,19 @@ export function mergeWorkspaceSessionInventory(server: readonly SessionInfo[], c
   return [...sessions.values()]
 }
 
-export function removeWorkspacesSequentially<T>(workspaces: readonly T[], remove: (workspace: T) => Promise<void>) {
-  return workspaces.reduce((previous, workspace) => previous.then(() => remove(workspace)), Promise.resolve())
-}
-
 export type WorkspaceDeleteInspection = {
   active: boolean
   linked: boolean
   dirty: boolean
+  /** Git couldn't check for changes, because the project's checkout that holds the worktree's repository is gone. */
+  unchecked: boolean
 }
 
 export function inspectWorkspaceDeletion(input: {
   workspace: string
   activeDirectory?: string
   sessions: readonly SessionInfo[]
-  status: "clean" | "dirty"
+  status: "clean" | "dirty" | "unchecked"
 }): WorkspaceDeleteInspection {
   return {
     active: !!input.activeDirectory && containsDirectory(input.workspace, input.activeDirectory),
@@ -86,6 +85,7 @@ export function inspectWorkspaceDeletion(input: {
         session.time.archived === undefined && containsDirectory(input.workspace, session.location.directory),
     ),
     dirty: input.status === "dirty",
+    unchecked: input.status === "unchecked",
   }
 }
 
@@ -96,7 +96,7 @@ export function isWorkspaceDirectory(project: WorkspaceProject | undefined, dire
 }
 
 export function isProjectDirectory(project: WorkspaceProject | undefined, directory: string) {
-  if (!project) return false
+  if (!project || project.id === "global") return false
 
   return [project.worktree, ...(project.sandboxes ?? [])].some((root) => containsDirectory(root, directory))
 }

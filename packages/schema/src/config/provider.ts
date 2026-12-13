@@ -86,6 +86,7 @@ class ModelConfig extends Schema.Class<ModelConfig>("Config.Model")({
   // Partial: unset fields fall back to the base model's capabilities, then the defaults.
   capabilities: Capabilities.mapFields((fields) => ({
     tools: optional(fields.tools),
+    freeform: fields.freeform,
     input: optional(fields.input),
     output: optional(fields.output),
     temperature: fields.temperature,
@@ -117,5 +118,9 @@ export class Info extends Schema.Class<Info>("Config.Provider")({
   // Defaults for every model of this provider; model compatibility overrides individual fields.
   compatibility: ProviderCompatibility.pipe(optional),
   ...Overlays,
+  identity: Schema.String.pipe(optional).annotate({
+    description:
+      "ID of an entry in `identities` whose token is sent as `Authorization: Bearer <token>`. Requires the identities flag.",
+  }),
   models: Schema.Record(Schema.String, ModelConfig).pipe(optional),
 }) {}

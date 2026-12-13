@@ -1,6 +1,10 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 import { Virtualizer } from "@tanstack/solid-virtual"
 import { observeElementOffsetReconnectAware } from "./observe-element-offset"
+
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 test("restores a view observed before its first attachment", async () => {
   const frame = openFrame()
@@ -69,6 +73,59 @@ test("reports a divergent native offset once and ignores equal offsets and unrel
   }
 })
 
+test.each([
+  [
+    "in a later batch",
+    (main: Node, wrap: ChildNode, viewport: Node, mutations: ReturnType<typeof controlledMutations>) => {
+      const staging = viewport.ownerDocument!.createElement("div")
+      mutations.batch(() => {
+        wrap.remove()
+        staging.append(viewport)
+      })
+      mutations.batch(() => main.appendChild(staging))
+    },
+  ],
+  [
+    "in the same batch",
+    (main: Node, wrap: ChildNode, viewport: Node, mutations: ReturnType<typeof controlledMutations>) =>
+      mutations.batch(() => {
+        wrap.remove()
+        main.appendChild(viewport)
+      }),
+  ],
+])("restores a view reparented after its ancestor was removed %s", async (_name, move) => {
+  const frame = openFrame()
+  const targetWindow = frame.targetWindow
+  const mutations = controlledMutations(targetWindow)
+  const main = targetWindow.document.createElement("main")
+  const wrap = targetWindow.document.createElement("div")
+  const viewport = targetWindow.document.createElement("div")
+  wrap.append(viewport)
+  main.append(wrap)
+  targetWindow.document.body.append(main)
+
+  const instance = attachedVirtualizer(viewport, { scrollOffset: 79_400, isScrollingResetDelay: 0 })
+  const connections: boolean[] = []
+
+  const cleanup = observeElementOffsetReconnectAware(
+    instance,
+    (offset) => {
+      instance.scrollOffset = offset
+    },
+    () => connections.push(viewport.isConnected),
+  )
+
+  try {
+    move(main, wrap, viewport, mutations)
+    await frames(2, targetWindow)
+    expect(connections).toEqual([true])
+    expect(instance.scrollOffset).toBe(0)
+  } finally {
+    cleanup()
+    frame.close()
+  }
+})
+
 test("keeps checking until stale reset-delay callbacks can no longer win", async () => {
   const frame = openFrame()
   const targetWindow = frame.targetWindow
@@ -113,6 +170,7 @@ test("settles on the live offset after a write whose scroll event is still pendi
   route.append(viewport)
   document.body.append(route)
 
+  jest.useFakeTimers()
   const instance = attachedVirtualizer(viewport, { scrollOffset: 0, isScrollingResetDelay: 10 })
 
   const calls: [number, boolean][] = []
@@ -127,7 +185,7 @@ test("settles on the live offset after a write whose scroll event is still pendi
     viewport.dispatchEvent(new Event("scroll"))
     // A prepend anchor write lands before the reset delay; the browser has not dispatched its scroll event.
     viewport.scrollTop = 2_500
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    jest.advanceTimersByTime(10)
 
     expect(calls).toEqual([
       [100, true],
@@ -223,6 +281,10 @@ function controlledMutations(targetWindow: Window & typeof globalThis) {
   Object.defineProperty(targetWindow, "MutationObserver", { value: ControlledMutationObserver })
 
   return {
+    batch(change: () => void) {
+      change()
+      flush()
+    },
     append(parent: Node, node: Node) {
       parent.appendChild(node)
       flush()

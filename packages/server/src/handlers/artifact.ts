@@ -1,5 +1,5 @@
 import { Artifact } from "@opencode/core/artifact"
-import { KV } from "@opencode/core/kv"
+import { Database } from "@opencode/core/database/database"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -15,14 +15,14 @@ import {
 import { Effect } from "effect"
 import { type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiSchema } from "effect/http-api"
-import { awaitPlugins, locationErrors, requestRef, response } from "../location"
+import { locationErrors, requestRef, response } from "../location"
 import { missingSession } from "./session-error"
 
 /** `artifacts.*` in the `server.experimental` group. Every route needs experimental.artifacts in the resolved Location. */
 export const makeArtifact = Effect.gen(function* () {
   const locations = yield* LocationServiceMap.Service
   const sessions = yield* Session.Service
-  const kv = yield* KV.Service
+  const database = yield* Database.Service
 
   const explicitDirectory = (
     request: HttpServerRequest.HttpServerRequest,
@@ -58,7 +58,7 @@ export const makeArtifact = Effect.gen(function* () {
         return session.location
       }
       if (options.artifactID !== undefined) {
-        const directory = yield* Artifact.locate(kv, options.artifactID)
+        const directory = yield* Artifact.locate(database, options.artifactID)
         if (directory !== undefined) {
           return Location.Ref.make({ directory: AbsolutePath.make(directory) })
         }
@@ -77,7 +77,7 @@ export const makeArtifact = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       const ref = yield* resolveLocation(request, options)
-      return yield* awaitPlugins.pipe(Effect.andThen(effect), Effect.provide(locations.get(ref)), locationErrors)
+      return yield* effect.pipe(Effect.provide(locations.get(ref)), locationErrors)
     })
 
   const mapCommon = <A, E>(effect: Effect.Effect<A, E>) =>

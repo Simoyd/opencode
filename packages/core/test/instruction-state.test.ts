@@ -7,6 +7,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
 import { Event } from "@opencode/schema/event"
 import { EventTable } from "@opencode/core/event/sql"
+import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { Instructions } from "@opencode/core/instructions/index"
 import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
@@ -23,7 +24,7 @@ import {
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node]), [
+  AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node, InstructionDiscovery.node]), [
     Bus.node.replace(Bus.configured({ persist: true })),
   ]),
 )
@@ -228,6 +229,29 @@ describe("InstructionState", () => {
     }),
   )
 
+  it.effect("records reordered instructions without emitting update text", () =>
+    Effect.gen(function* () {
+      const sessionID = SessionSchema.ID.make("ses_instruction_reorder")
+      const { db, events } = yield* setup(sessionID)
+      const discovery = yield* InstructionDiscovery.Service
+      const first = new InstructionDiscovery.File({ path: "/instructions/first.md", content: "one" })
+      const second = new InstructionDiscovery.File({ path: "/instructions/second.md", content: "two" })
+      const arrange = (files: InstructionDiscovery.File[]) =>
+        discovery.transform((editor) => {
+          for (const file of files) editor.add(file)
+        })
+
+      const initial = yield* arrange([first, second])
+      yield* InstructionState.prepare(db, events, yield* discovery.load(), sessionID)
+      yield* initial.dispose
+      yield* arrange([second, first])
+      yield* InstructionState.prepare(db, events, yield* discovery.load(), sessionID)
+
+      expect((yield* instructionEvents(db, sessionID)).map((event) => event.data.text)).toEqual([undefined, undefined])
+      expect(yield* db.select().from(SessionMessageTable).all().pipe(Effect.orDie)).toEqual([])
+    }),
+  )
+
   it.effect("keeps no-op observations free of events and blobs", () =>
     Effect.gen(function* () {
       const sessionID = SessionSchema.ID.make("ses_instruction_noop")
@@ -388,6 +412,50 @@ describe("InstructionState", () => {
       // A no-op observation adds nothing.
       yield* InstructionState.prepare(db, events, instructions, sessionID)
       expect(yield* messages()).toHaveLength(1)
+    }),
+  )
+
+  it.effect("rebuilds the state at any message after the epoch start from the notices' deltas", () =>
+    Effect.gen(function* () {
+      const sessionID = SessionSchema.ID.make("ses_instruction_at")
+      const { db, events } = yield* setup(sessionID)
+      let value = "one"
+      const instructions = source(
+        "test/context",
+        Effect.sync(() => value),
+      )
+      yield* InstructionState.prepare(db, events, instructions, sessionID)
+      const start = (yield* InstructionState.epochStart(db, sessionID))!
+      value = "two"
+      yield* InstructionState.prepare(db, events, instructions, sessionID)
+      value = "three"
+      yield* InstructionState.prepare(db, events, instructions, sessionID)
+      const [second, third] = yield* db
+        .select({ seq: SessionMessageTable.seq })
+        .from(SessionMessageTable)
+        .where(eq(SessionMessageTable.session_id, sessionID))
+        .orderBy(asc(SessionMessageTable.seq))
+        .all()
+        .pipe(Effect.orDie)
+      const initial = { "test/context": Instructions.hash("one") }
+
+      expect(yield* InstructionState.at(db, sessionID, start)).toEqual({
+        epochStart: start,
+        throughSeq: start,
+        initial,
+        current: initial,
+      })
+      expect(yield* InstructionState.at(db, sessionID, third!.seq - 1)).toEqual({
+        epochStart: start,
+        throughSeq: second!.seq,
+        initial,
+        current: { "test/context": Instructions.hash("two") },
+      })
+      expect(yield* InstructionState.at(db, sessionID, third!.seq)).toMatchObject({
+        throughSeq: third!.seq,
+        current: { "test/context": Instructions.hash("three") },
+      })
+      expect(yield* InstructionState.at(db, sessionID, start - 1)).toBeUndefined()
     }),
   )
 

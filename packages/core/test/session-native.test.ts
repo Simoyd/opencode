@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { CompactionPart, LanguageModel, Message, ToolCallPart, Media } from "@opencode/ai/effect"
-import { OpenAIResponses } from "@opencode/ai/protocols"
+import { CompactionPart, Message, ToolCallPart, Media, TextPart } from "@opencode/ai/effect"
+import { openai } from "@opencode/ai/providers/openai"
 import { Bus } from "@opencode/core/bus"
 import { Event } from "@opencode/schema/event"
 import { Database } from "@opencode/core/database/database"
@@ -35,14 +35,11 @@ const stored = (messages: ReadonlyArray<Message>) => ({ messages: JSON.parse(JSO
 const decode = (checkpoint: { readonly native: { readonly messages: unknown } }) =>
   Schema.decodeUnknownSync(SessionHistory.NativeWindow)(checkpoint.native.messages)
 
-const model = SessionRunnerModel.resolved(
-  LanguageModel.make({ id: "deployment", provider: "openai", route: OpenAIResponses.route }),
-  {
-    capabilities: { tools: true, input: ["text"], output: ["text"] },
-    cost: [],
-    limit: { context: 128_000, output: 4096 },
-  },
-)
+const model = SessionRunnerModel.resolved(openai().model("deployment"), {
+  capabilities: { tools: true, input: ["text"], output: ["text"] },
+  cost: [],
+  limit: { context: 128_000, output: 4096 },
+})
 const target = model.ref
 const replacement = [
   Message.user("retained request"),
@@ -72,11 +69,12 @@ test("reads pre-2.0.15 checkpoint media without rewriting the stored payload", a
       media: { source: { type: "base64", data: "AQID", mediaType: "image/png" } },
       filename: "attachment.png",
       cache: { type: "ephemeral" },
-      metadata: { attachment: "original" },
-      providerMetadata: { openai: { detail: "high" } },
+      native: { openai: { detail: "high" } },
     },
     { type: "media", media: { source: { type: "base64", data: "BAUG", mediaType: "image/jpeg" } } },
   ])
+  // The stored `metadata` key is no longer part of `MediaPart`, so decoding drops it.
+  expect(decoded[0]?.content[1]).not.toHaveProperty("metadata")
   expect(decoded[1]?.content).toMatchObject(legacyMedia[1]?.content ?? [])
   expect(JSON.stringify(legacyMedia)).toBe(before)
 })
@@ -189,8 +187,8 @@ it.effect("loads and replays a pre-v2.1 providerContext checkpoint with pre-2.0.
     const local = yield* SessionHistory.load(s.db, sessionID, "local")
     expect(local.some(SessionHistory.isNativeCompaction)).toBe(false)
     expect(toLLMMessages(local, model.ref).map((message) => message.content)).toEqual([
-      [Message.text("original request")],
-      [Message.text("continue")],
+      [TextPart.make("original request")],
+      [TextPart.make("continue")],
     ])
   }),
 )
@@ -206,15 +204,12 @@ test("a native window round-trips tools, opaque checkpoints and binary media thr
   const optionalMetadata = stored([
     Message.make({
       role: "user",
-      content: [
-        { type: "text", text: "attachment", metadata: { attachment: { name: undefined, source: { type: "inline" } } } },
-      ],
-      providerMetadata: { openai: { itemId: undefined, type: "message", status: undefined, phase: undefined } },
+      content: [{ type: "text", text: "attachment" }],
+      native: { openai: { itemId: undefined, type: "message", status: undefined, phase: undefined } },
     }),
   ])
   expect(decode({ native: optionalMetadata })[0]).toMatchObject({
-    providerMetadata: { openai: { type: "message" } },
-    content: [{ metadata: { attachment: { source: { type: "inline" } } } }],
+    native: { openai: { type: "message" } },
   })
   expect(() =>
     decode({
@@ -256,7 +251,7 @@ it.effect(
         ).toEqual([
           ...replacement,
           Message.system("newest instructions"),
-          expect.objectContaining({ role: "user", content: [Message.text("continue")] }),
+          expect.objectContaining({ role: "user", content: [TextPart.make("continue")] }),
         ])
         for (const incompatible of [
           "local" as const,
@@ -271,9 +266,9 @@ it.effect(
               model.ref,
             ).map((message) => message.content),
           ).toEqual([
-            [Message.text("original request")],
-            [Message.text("newest instructions")],
-            [Message.text("continue")],
+            [TextPart.make("original request")],
+            [TextPart.make("newest instructions")],
+            [TextPart.make("continue")],
           ])
         }
         const preview = yield* SessionHistory.preview(s.db, sessionID, s.instructions, target)
@@ -352,8 +347,8 @@ it.effect("skips a malformed native window and replays the history before it", (
     yield* s.prompt("after")
     const history = yield* SessionHistory.load(s.db, sessionID, target)
     expect(toLLMMessages(history, model.ref).map((message) => message.content)).toEqual([
-      [Message.text("before")],
-      [Message.text("after")],
+      [TextPart.make("before")],
+      [TextPart.make("after")],
     ])
     const store = yield* SessionStore.Service
     expect((yield* store.context(sessionID)).map((message) => message.type)).toEqual(["compaction", "user"])

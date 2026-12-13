@@ -4,7 +4,7 @@ import { fileURLToPath } from "url"
 import path from "path"
 import { SqliteClient } from "@effect/sql-sqlite-bun"
 import { EffectDrizzleSqlite } from "@opencode/core/database/drizzle"
-import { Deferred, Effect, Fiber, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { Reactivity } from "effect/reactivity"
 import { SqlClient, Statement } from "effect/sql"
 import { sql } from "drizzle-orm"
@@ -22,6 +22,13 @@ import sessionInboxMigration from "@opencode/core/database/migration/20260812181
 import sessionViewedStateMigration from "@opencode/core/database/migration/20260819222447_session_viewed_state"
 import azureCliCredentialMigration from "@opencode/core/database/migration/20261007190000_azure_cli_external_credential"
 import dropSessionPendingMigration from "@opencode/core/database/migration/20261025154125_drop_session_pending"
+import scheduleMigration from "@opencode/core/database/migration/20261026223005_schedule"
+import scheduleChecksMigration from "@opencode/core/database/migration/20261029165540_schedule_checks"
+import automationMigration from "@opencode/core/database/migration/20261116043204_automation"
+import automationEventPosition from "@opencode/core/database/migration/20261116181958_automation_event_position"
+import automationActiveIndex from "@opencode/core/database/migration/20261116213417_automation_active_index"
+import artifactMigration from "@opencode/core/database/migration/20261125001949_artifact"
+import artifactProviderMigration from "@opencode/core/database/migration/20261125002931_artifact-provider"
 import { Global } from "@opencode/util/global"
 
 const run = <A, E>(
@@ -65,6 +72,16 @@ const parkedClient = (arrived: Deferred.Deferred<void>, gate: Deferred.Deferred<
   ).pipe(Layer.provide(SqliteClient.layer({ filename: ":memory:", disableWAL: true })), Layer.provide(Reactivity.layer))
 
 describe("DatabaseMigration", () => {
+  test("never runs raw PRAGMA foreign_keys inside migrations", () => {
+    const rawPragma = /pragma\s+(?:\w+\.)?foreign_keys\b/i
+    for (const migration of migrations) {
+      const sources = "statements" in migration ? migration.statements : [migration.up.toString()]
+      for (const source of sources) {
+        expect(rawPragma.test(source), migration.id + " contains raw PRAGMA foreign_keys").toBe(false)
+      }
+    }
+  })
+
   test("defaults missing workspace names while preserving legacy workspace data", async () => {
     await run(
       Effect.gen(function* () {
@@ -448,6 +465,227 @@ describe("DatabaseMigration", () => {
     )
   })
 
+  test("upgrades the 2.2.5 custom lineage without changing native conversation, pending input or job data", async () => {
+    await using tmp = await tmpdir()
+    await run(Effect.gen(function* () {
+      const db = yield* makeDb
+      // This is the last registered migration at the retained 2.2.5 fork tip.
+      yield* DatabaseMigration.applyOnly(db, migrations.filter((migration) => migration.id <= "20261103201547_compaction-continuation"))
+      yield* db.run(sql`INSERT INTO project (id, worktree, time_created, time_updated, sandboxes) VALUES ('project', '/repo', 1, 2, '[]')`)
+      yield* db.run(sql`
+        INSERT INTO session_v2 (id, project_id, slug, directory, title, version, metadata, staged_context, continuation, time_suspended, resume_attempts, time_created, time_updated)
+        VALUES ('ses_upgrade', 'project', 'upgrade', '/repo', 'Retained conversation', '2.2.5-avalonia.dev', '{"host":"retained"}', '[{"id":"context","text":"unsent context"}]', '{"input":1,"started":3,"paused":3}', 42, 2, 1, 2)
+      `)
+      yield* db.run(sql`
+        INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES
+        ('msg_user', 'ses_upgrade', 'user', 1, 1, 1, '{"text":"Existing request","files":[{"data":"cmV0YWluZWQ=","mime":"text/plain","source":{"type":"inline"},"name":"retained.txt"}],"time":{"created":1}}'),
+        ('msg_answer', 'ses_upgrade', 'assistant', 2, 2, 2, '{"agent":"build","model":{"providerID":"test","id":"model"},"time":{"created":2,"completed":2}}'),
+        ('msg_checkpoint', 'ses_upgrade', 'compaction', 3, 3, 3, '{"status":"completed","reason":"auto","summary":"Retained checkpoint","metadata":{"keepID":"msg_user"},"time":{"created":3}}')
+      `)
+      yield* db.run(sql`INSERT INTO session_part (message_id, session_id, ordinal, type, time_created, time_updated, data) VALUES ('msg_answer', 'ses_upgrade', 0, 'text', 2, 2, '{"text":"Existing answer"}')`)
+      yield* db.run(sql`INSERT INTO session_inbox (id, session_id, type, payload, delivery, enqueued_seq, time_created) VALUES ('msg_pending', 'ses_upgrade', 'user', '{"text":"Queued request","metadata":{"caller":"retained"}}', 'queue', 4, 4)`)
+      yield* db.run(sql`
+        INSERT INTO job (notification_id, id, session_id, kind, title, status, output, recovery, task_status, time_created, time_updated)
+        VALUES ('msg_notice', 'shell_upgrade', 'ses_upgrade', 'shell', 'Retained shell', 'running', NULL, '{"kind":"shell","sessionID":"ses_upgrade","shellID":"sh_upgrade","command":"fixture"}', NULL, 5, 5)
+      `)
+      const snapshot = () => Effect.all([
+        db.all(sql`SELECT * FROM session_v2 ORDER BY id`),
+        db.all(sql`SELECT * FROM session_message ORDER BY seq`),
+        db.all(sql`SELECT * FROM session_part ORDER BY ordinal`),
+        db.all(sql`SELECT id, session_id, type, payload, delivery, enqueued_seq, time_created FROM session_inbox ORDER BY id`),
+        db.all(sql`SELECT * FROM job ORDER BY id`),
+      ])
+      const before = yield* snapshot()
+      yield* DatabaseMigration.apply(db, { legacyCredentials: false })
+      expect(yield* snapshot()).toEqual(before)
+      expect(yield* db.get(sql`SELECT wake_on_restart FROM session_inbox WHERE id = 'msg_pending'`)).toEqual({ wake_on_restart: 0 })
+      yield* DatabaseMigration.apply(db, { legacyCredentials: false })
+      expect(yield* snapshot()).toEqual(before)
+      expect(yield* db.get(sql`SELECT count(*) AS count FROM migration`)).toEqual({ count: migrations.length })
+    }), Global.make({ data: tmp.path }))
+  })
+
+  test("moves plain live schedules to automations and drops the schedule table", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(
+          sql`CREATE TABLE session_v2 (id text PRIMARY KEY, project_id text NOT NULL, directory text NOT NULL)`,
+        )
+        yield* db.run(sql`INSERT INTO session_v2 VALUES ('ses_1', 'prj_1', '/repo')`)
+        yield* DatabaseMigration.applyOnly(db, [scheduleMigration, scheduleChecksMigration])
+        const insert = (
+          id: string,
+          when: string,
+          extra: { status?: string; check?: string; remaining?: number; name?: string } = {},
+        ) =>
+          db.run(sql`
+            INSERT INTO schedule (id, session_id, name, action, "when", tz, status, next_due_at, remaining_runs, "check", run_count, last_message_id, time_created, time_updated)
+            VALUES (${id}, 'ses_1', ${extra.name ?? null}, '{"type":"prompt","prompt":"check the build"}', ${when}, 'UTC', ${extra.status ?? "active"}, 60000, ${extra.remaining ?? null}, ${extra.check ?? null}, 2, ${`msg_${id}_2`}, 1, 2)
+          `)
+        yield* insert("sch_cron", '{"type":"cron","cron":"0 9 * * *"}', { name: "morning" })
+        yield* insert("sch_in", '{"type":"in","in":"1 minute"}', { status: "paused" })
+
+        yield* DatabaseMigration.applyOnly(db, [automationMigration, automationEventPosition, automationActiveIndex])
+
+        expect(
+          yield* db.all(
+            sql`SELECT id, project_id, session_id, directory, name, "trigger", action, status, next_due_at, run_count, last_message_id, event_position FROM automation ORDER BY id`,
+          ),
+        ).toEqual([
+          {
+            id: "aut_cron",
+            project_id: "prj_1",
+            session_id: "ses_1",
+            directory: "/repo",
+            name: "morning",
+            trigger: '{"type":"cron","cron":"0 9 * * *"}',
+            action: '{"type":"prompt","prompt":"check the build","to":{"session":"ses_1"}}',
+            status: "active",
+            next_due_at: 60000,
+            run_count: 2,
+            last_message_id: "msg_sch_cron_2",
+            event_position: null,
+          },
+          {
+            id: "aut_in",
+            project_id: "prj_1",
+            session_id: "ses_1",
+            directory: "/repo",
+            name: "check the build",
+            trigger: '{"type":"at","at":"1970-01-01T00:01:00.000Z"}',
+            action: '{"type":"prompt","prompt":"check the build","to":{"session":"ses_1"}}',
+            status: "paused",
+            next_due_at: 60000,
+            run_count: 2,
+            last_message_id: "msg_sch_in_2",
+            event_position: null,
+          },
+        ])
+        expect(yield* db.all(sql`SELECT name FROM sqlite_master WHERE name LIKE 'schedule%'`)).toEqual([])
+      }),
+    )
+  })
+
+  test.each(["gated", "counted", "done", "missing-session", "missing-due"])(
+    "refuses lossy automation conversion and preserves every schedule (%s)",
+    async (kind) => {
+      await run(Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY, project_id text NOT NULL, directory text NOT NULL)`)
+        yield* db.run(sql`INSERT INTO session_v2 VALUES ('ses_1', 'prj_1', '/repo')`)
+        yield* DatabaseMigration.applyOnly(db, [scheduleMigration, scheduleChecksMigration])
+        for (const id of ["sch_supported", "sch_unsupported"]) {
+          yield* db.run(sql`
+            INSERT INTO schedule (id, session_id, action, "when", tz, status, next_due_at, run_count, time_created, time_updated)
+            VALUES (${id}, 'ses_1', '{"type":"prompt","prompt":"preserve me"}', '{"type":"in","in":"1 minute"}', 'UTC', 'active', 60000, 2, 1, 2)
+          `)
+        }
+        if (kind === "gated") yield* db.run(sql`UPDATE schedule SET "check" = '{"mode":"if","condition":{"type":"shell","run":"true"}}' WHERE id = 'sch_unsupported'`)
+        if (kind === "counted") yield* db.run(sql`UPDATE schedule SET remaining_runs = 2 WHERE id = 'sch_unsupported'`)
+        if (kind === "done") yield* db.run(sql`UPDATE schedule SET status = 'done' WHERE id = 'sch_unsupported'`)
+        if (kind === "missing-session") yield* db.run(sql`UPDATE schedule SET session_id = 'ses_missing' WHERE id = 'sch_unsupported'`)
+        if (kind === "missing-due") yield* db.run(sql`UPDATE schedule SET next_due_at = NULL WHERE id = 'sch_unsupported'`)
+        const before = yield* db.all(sql`SELECT * FROM schedule ORDER BY id`)
+        const schema = yield* db.all(sql`SELECT * FROM sqlite_master ORDER BY name`)
+        const failed = yield* DatabaseMigration.applyOnly(db, [automationMigration]).pipe(Effect.exit)
+        expect(Exit.isFailure(failed)).toBe(true)
+        if (Exit.isFailure(failed)) expect(String(Cause.squash(failed.cause))).toContain("operator disposition is required")
+        expect(yield* db.all(sql`SELECT * FROM schedule ORDER BY id`)).toEqual(before)
+        expect(yield* db.all(sql`SELECT * FROM sqlite_master ORDER BY name`)).toEqual(schema)
+      }))
+    },
+  )
+
+  test("moves artifact KV records to the artifact table and leaves every other key", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(
+          sql`CREATE TABLE kv (key text PRIMARY KEY, value text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL)`,
+        )
+        const record = (id: string, provider: string, sessionID?: string) =>
+          JSON.stringify({
+            info: {
+              id,
+              provider,
+              ...(sessionID ? { sessionID } : {}),
+              title: `${provider} page`,
+              entry: "index.html",
+              url: `https://${provider}.example.test/${id}/`,
+              time: { created: 100, updated: 200 },
+            },
+            directory: "/repo",
+            projectID: "prj_1",
+          })
+        const keys = {
+          "artifact:item:art_console": record("art_console", "console", "ses_1"),
+          "artifact:item:art_local": record("art_local", "local"),
+          "artifact:item:art_plugin": record("art_plugin", "cloudflare"),
+          // `LIKE 'artifact:item:%'` would take these: `_` matches any character, and `;` sorts right after `:`.
+          "artifact:itemXart_lookalike": "{}",
+          "artifact:item;": "{}",
+          "plugin:0063:artifact-slug:art_console": JSON.stringify("console-page-onsole"),
+        }
+        yield* Effect.forEach(Object.entries(keys), ([key, value]) =>
+          db.run(sql`INSERT INTO kv VALUES (${key}, ${value}, 1, 1)`),
+        )
+
+        yield* DatabaseMigration.applyOnly(db, [artifactMigration])
+
+        expect(
+          yield* db.all(
+            sql`SELECT id, project_id, session_id, directory, provider, title, entry, url, time_created, time_updated FROM artifact ORDER BY id`,
+          ),
+        ).toEqual(
+          (
+            [
+              ["art_console", "console", "ses_1"],
+              ["art_local", "local", null],
+              ["art_plugin", "cloudflare", null],
+            ] as const
+          ).map(([id, provider, sessionID]) => ({
+            id,
+            project_id: "prj_1",
+            session_id: sessionID,
+            directory: "/repo",
+            provider,
+            title: `${provider} page`,
+            entry: "index.html",
+            url: `https://${provider}.example.test/${id}/`,
+            time_created: 100,
+            time_updated: 200,
+          })),
+        )
+        expect(yield* db.all(sql`SELECT key FROM kv ORDER BY key`)).toEqual([
+          { key: "artifact:item;" },
+          { key: "artifact:itemXart_lookalike" },
+          { key: "plugin:0063:artifact-slug:art_console" },
+        ])
+
+        // Console's and local artifacts get the audience they had; another plugin's stays unknown.
+        yield* DatabaseMigration.applyOnly(db, [artifactProviderMigration])
+        expect(
+          yield* db.all(sql`SELECT id, visibility, destination, manifest, receipt FROM artifact ORDER BY id`),
+        ).toEqual(
+          (
+            [
+              ["art_console", "private", null],
+              ["art_local", "local", "local"],
+              ["art_plugin", null, null],
+            ] as const
+          ).map(([id, visibility, destination]) => ({
+            id,
+            visibility,
+            destination,
+            manifest: '{"spa":false,"bindings":[],"crons":[]}',
+            receipt: null,
+          })),
+        )
+      }),
+    )
+  })
+
   test("imports legacy JSON credentials without changing the source file or existing credentials", async () => {
     await using tmp = await tmpdir()
     const source = path.join(tmp.path, "auth.json")
@@ -460,12 +698,12 @@ describe("DatabaseMigration", () => {
       "https://example.com/": { type: "wellknown", key: "TOKEN", token: "wellknown-key" },
       invalid: { type: "unknown" },
     })
-    await Bun.write(source, content)
 
     await run(
       Effect.gen(function* () {
         const db = yield* makeDb
         yield* DatabaseMigration.apply(db)
+        yield* Effect.promise(() => Bun.write(source, content))
         const now = Date.now()
         yield* db.run(sql`
           INSERT INTO credential (id, integration_id, label, value, time_created, time_updated)
@@ -531,6 +769,57 @@ describe("DatabaseMigration", () => {
     )
 
     expect(await Bun.file(source).text()).toBe(content)
+  })
+
+  test("imports legacy credentials when bootstrapping a fresh database", async () => {
+    await using tmp = await tmpdir()
+    await Bun.write(
+      path.join(tmp.path, "auth.json"),
+      JSON.stringify({ openai: { type: "oauth", refresh: "refresh", access: "access", expires: 123 } }),
+    )
+
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* DatabaseMigration.apply(db)
+
+        expect(yield* db.all(sql`SELECT integration_id, label FROM credential`)).toEqual([
+          { integration_id: "openai", label: "OAuth" },
+        ])
+      }),
+      Global.make({ data: tmp.path }),
+    )
+  })
+
+  test("leaves legacy credentials out of in-memory databases", async () => {
+    await using tmp = await tmpdir()
+    await Bun.write(
+      path.join(tmp.path, "auth.json"),
+      JSON.stringify({ openai: { type: "oauth", refresh: "refresh", access: "access", expires: 123 } }),
+    )
+
+    const rows = await Effect.runPromise(
+      Database.Service.use((database) => database.db.all(sql`SELECT id FROM credential`)).pipe(
+        Effect.provide(Database.layer({ path: ":memory:" })),
+        Effect.provideService(Global.Service, Global.make({ data: tmp.path })),
+      ),
+    )
+    expect(rows).toEqual([])
+  })
+
+  test("bootstraps a fresh database when the legacy credential file is malformed", async () => {
+    await using tmp = await tmpdir()
+    await Bun.write(path.join(tmp.path, "auth.json"), "not json")
+
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* DatabaseMigration.apply(db)
+
+        expect(yield* db.all(sql`SELECT id FROM credential`)).toEqual([])
+      }),
+      Global.make({ data: tmp.path }),
+    )
   })
 
   test("skips legacy credential import when the source file is absent", async () => {

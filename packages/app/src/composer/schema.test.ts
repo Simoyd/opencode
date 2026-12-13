@@ -39,7 +39,8 @@ describe("composer persistence schemas", () => {
       cursor: -1,
       mode: "unknown",
       model: { providerID: 42, modelID: "model" },
-      retry: { id: "bad", agent: "build", providerID: "provider", modelID: "model" },
+      // A retry stored before fingerprints matched only the selection, so it cannot prove its payload.
+      retry: { id: "msg_retry", agent: "build", providerID: "provider", modelID: "model" },
       context: {
         items: [
           { type: "file", path: "src/app.ts", commentID: "note", key: "stale" },
@@ -144,6 +145,16 @@ describe("composer persistence schemas", () => {
         text,
         { type: "agent", content: "@build", start: 5, end: 11, name: "build" },
         { type: "skill", content: "@effect", start: 11, end: 18, id: "effect", name: "Effect" },
+        {
+          type: "attachment",
+          content: "@shot.png",
+          start: 18,
+          end: 27,
+          attachmentID: "att_1",
+          filename: "shot.png",
+          mime: "image/png",
+        },
+        { type: "attachment", content: "@bad", start: 27, end: 31, attachmentID: 42 },
         { type: "agent", content: "@broken", start: 18, end: 25, name: 42 },
         {
           type: "file",
@@ -158,11 +169,11 @@ describe("composer persistence schemas", () => {
         },
       ],
       model: { providerID: "provider", modelID: "model", variant: null },
-      retry: { id: "msg_retry", agent: "build", providerID: "provider", modelID: "model", variant: false },
+      retry: { id: "msg_retry", fingerprint: "42:abc", agent: "build" },
     })
 
-    expect(value.prompt.map((part) => part.type)).toEqual(["text", "agent", "skill", "file"])
-    expect(value.prompt[3]).toEqual({
+    expect(value.prompt.map((part) => part.type)).toEqual(["text", "agent", "skill", "attachment", "file"])
+    expect(value.prompt[4]).toEqual({
       type: "file",
       path: "src/app.ts",
       content: "@src/app.ts",
@@ -171,12 +182,7 @@ describe("composer persistence schemas", () => {
       filename: "app.ts",
     })
     expect(value.model?.variant).toBeNull()
-    expect(value.retry).toEqual({
-      id: SessionMessage.ID.make("msg_retry"),
-      agent: "build",
-      providerID: "provider",
-      modelID: "model",
-    })
+    expect(value.retry).toEqual({ id: SessionMessage.ID.make("msg_retry"), fingerprint: "42:abc" })
     expect(decode(Schema.encodeSync(ComposerStore)(value))).toEqual(value)
   })
 

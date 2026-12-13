@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
-import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Schema, Scope, Stream } from "effect"
+import { AIError, InvalidRequestError, LanguageModel, StreamEvent } from "@opencode/ai/effect"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { SessionSubagent } from "@opencode/schema/session-subagent"
 import path from "path"
@@ -40,15 +40,13 @@ import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Permission } from "@opencode/core/permission"
 import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
 import { Tool } from "@opencode/core/tool"
-import { tmpdir } from "./fixture/tmpdir"
+import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
 import { executeSessionTool, registerToolPlugin, toolIdentity } from "./lib/tool"
 
 const childText = "child final response"
-const completedOutput = (sessionID: Session.ID) =>
-  `<subagent sessionID="${sessionID}" state="completed">\n${childText}\n</subagent>`
 const childModel = Model.Ref.make({ id: Model.ID.make("child"), providerID: Provider.ID.make("test") })
 const parentModel = Model.Ref.make({ id: Model.ID.make("parent"), providerID: Provider.ID.make("test") })
 const overrideModel = Model.Ref.make({
@@ -69,41 +67,45 @@ const executionNode = makeGlobalNode({
       const bus = yield* Bus.Service
       const store = yield* SessionStore.Service
       const database = yield* Database.Service
-      const complete = Effect.fn("SubagentTest.complete")(function* (sessionID: Session.ID) {
-        if ((yield* SessionInbox.list(database.db, sessionID)).length === 0) return
-        if ((yield* store.get(sessionID))?.title?.includes("fail")) {
-          yield* new SessionRunnerModel.ModelNotSelectedError({ sessionID })
-          return
-        }
-        yield* SessionInbox.promote(database.db, bus, sessionID, "steer")
-        const assistantMessageID = SessionMessage.ID.create()
-        yield* bus.publish(SessionEvent.Step.Started, {
-          sessionID,
-          assistantMessageID,
-          agent: Agent.ID.make("reviewer"),
-          model: childModel,
-          started: 0,
-        })
-        yield* bus.publish(SessionEvent.Text.Started, {
-          sessionID,
-          assistantMessageID,
-          ordinal: 0,
-        })
-        yield* bus.publish(SessionEvent.Text.Ended, {
-          sessionID,
-          assistantMessageID,
-          ordinal: 0,
-          text: childText,
-        })
-        yield* bus.publish(SessionEvent.Step.Ended, {
-          sessionID,
-          assistantMessageID,
-          finish: "stop",
-          cost: Money.USD.zero,
-          tokens,
-        })
-        yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID })
-      })
+      const inbox = yield* SessionInbox.Service
+      const complete = Effect.fn("SubagentTest.complete")(
+        function* (sessionID: Session.ID) {
+          if ((yield* SessionInbox.list(database.db, sessionID)).length === 0) return
+          if ((yield* store.get(sessionID))?.title?.includes("fail")) {
+            yield* new SessionRunnerModel.ModelNotSelectedError({ sessionID })
+            return
+          }
+          yield* SessionInbox.promote(database.db, bus, sessionID, "steer")
+          const assistantMessageID = SessionMessage.ID.create()
+          yield* bus.publish(SessionEvent.Step.Started, {
+            sessionID,
+            assistantMessageID,
+            agent: Agent.ID.make("reviewer"),
+            model: childModel,
+            started: 0,
+          })
+          yield* bus.publish(SessionEvent.Text.Started, {
+            sessionID,
+            assistantMessageID,
+            ordinal: 0,
+          })
+          yield* bus.publish(SessionEvent.Text.Ended, {
+            sessionID,
+            assistantMessageID,
+            ordinal: 0,
+            text: childText,
+          })
+          yield* bus.publish(SessionEvent.Step.Ended, {
+            sessionID,
+            assistantMessageID,
+            finish: "stop",
+            cost: Money.USD.zero,
+            tokens,
+          })
+          yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID })
+        },
+        Effect.provideService(SessionInbox.Service, inbox),
+      )
       return SessionExecution.Service.of({
         active: Effect.succeed(new Set()),
         isActive: () => Effect.succeed(false),
@@ -114,7 +116,7 @@ const executionNode = makeGlobalNode({
       })
     }),
   ),
-  deps: [Bus.node, SessionStore.node, Database.node],
+  deps: [Bus.node, SessionStore.node, Database.node, SessionInbox.node],
 })
 
 const subagentPluginSupervisor = makeLocationNode({
@@ -145,6 +147,7 @@ const nodes = LayerNode.group([
   Session.node,
   SessionExecution.node,
   LocationServiceMap.node,
+  SessionStore.node,
 ])
 const replacements = [
   SessionExecution.node.replace(executionNode),
@@ -157,27 +160,35 @@ const it = testEffect(
 )
 const completionLLM = TestLLM.testLayer({ fallback: TestLLM.text(childText, "completion") })
 const completionIt = testEffect(
-  AppNodeBuilder.build(LayerNode.group([nodes, SessionStore.node, SessionRestart.node, SubagentJob.node, KV.node]), [
-    Global.node.replace(tempGlobalLayer),
-    offlineModels,
-    PluginSupervisor.node.replace(subagentPluginSupervisor),
-    LayerNodePlatform.llmClient.replace(completionLLM),
-    SessionRunnerModel.node.replace(
-      Layer.succeed(SessionRunnerModel.Service, {
-        resolve: () =>
-          Effect.succeed(
-            SessionRunnerModel.resolved(
-              LanguageModel.make({ id: "child", provider: "test", route: OpenAIChat.route }),
-              {
-                capabilities: { tools: true, input: ["text"], output: ["text"] },
-                cost: [],
-                limit: { context: 200_000, output: 32_000 },
-              },
+  Layer.merge(
+    completionLLM,
+    AppNodeBuilder.build(LayerNode.group([nodes, SessionRestart.node, SubagentJob.node, KV.node]), [
+      Global.node.replace(tempGlobalLayer),
+      offlineModels,
+      PluginSupervisor.node.replace(subagentPluginSupervisor),
+      LayerNodePlatform.aiClient.replace(completionLLM),
+      SessionRunnerModel.node.replace(
+        Layer.succeed(SessionRunnerModel.Service, {
+          select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
+          resolve: () =>
+            Effect.succeed(
+              SessionRunnerModel.resolved(
+                LanguageModel.make({
+                  id: "child",
+                  provider: "test",
+                  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+                }),
+                {
+                  capabilities: { tools: true, input: ["text"], output: ["text"] },
+                  cost: [],
+                  limit: { context: 200_000, output: 32_000 },
+                },
+              ),
             ),
-          ),
-      }),
-    ),
-  ]).pipe(Layer.provideMerge(completionLLM)),
+        }),
+      ),
+    ]),
+  ),
 )
 
 const withSubagent = (location: Location.Ref) =>
@@ -225,210 +236,291 @@ const invoke = (registry: Tool.Interface, input: Parameters<Tool.Snapshot["execu
 describe("SubagentTool", () => {
   for (const delivery of ["live", "restart"] as const) {
     completionIt.live(`unpromoted follow-up reports its checkpoint once through ${delivery} delivery`, () =>
-      Effect.acquireRelease(Effect.promise(() => tmpdir()), (dir) => Effect.promise(() => dir[Symbol.asyncDispose]())).pipe(
-        Effect.flatMap((dir) => Effect.gen(function* () {
-          const sessions = yield* Session.Service
-          const jobs = yield* Job.Service
-          const subagents = yield* SubagentJob.Service
-          const bus = yield* Bus.Service
-          const llm = yield* TestLLM.Test
-          const db = (yield* Database.Service).db
-          const parent = yield* sessions.create({ location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }), model: parentModel })
-          yield* withSubagent(parent.location)
-          const child = yield* sessions.create({ parentID: parent.id, agent: Agent.ID.make("reviewer"), model: childModel })
-          const locations = yield* LocationServiceMap.Service
-          yield* SessionCompaction.Service.use((compaction) => compaction.transform((editor) => editor.configure({ autoContinue: false, keep: false })))
-            .pipe(Effect.provide(locations.get(parent.location)))
-          yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: parent.id, reason: "auto" })
-          yield* bus.publish(SessionEvent.Compaction.Ended, { sessionID: parent.id, reason: "auto", text: "Parent checkpoint", pause: true })
-          yield* llm.push(TestLLM.text("STALE ANSWER", "old"), TestLLM.text("## Objective\n- PENDING FOLLOW-UP CHECKPOINT", "summary"))
-          const gate = yield* llm.gate()
-          yield* sessions.prompt({ sessionID: child.id, text: "Original work" })
-          yield* gate.started
-          const origin: SessionSubagent.Origin = {
-            parentSessionID: parent.id, parentMessageID: SessionMessage.ID.create(), toolCallID: "pending-follow-up",
-            childSessionID: child.id, promptID: SessionMessage.ID.create(), agent: Agent.ID.make("reviewer"),
-            description: "Follow-up", resumed: true, background: true,
-          }
-          const owner = { sessionID: parent.id, assistantMessageID: origin.parentMessageID }
-          yield* bus.publish(SessionEvent.Step.Started, { ...owner, agent: toolIdentity.agent, model: parentModel, started: 0 })
-          yield* bus.publish(SessionEvent.Tool.Input.Started, { ...owner, id: origin.toolCallID, name: "subagent" })
-          yield* bus.publish(SessionEvent.Tool.Called, { ...owner, id: origin.toolCallID, input: { prompt: "Older follow-up" }, executed: false })
-          yield* bus.publish(SessionEvent.Tool.Progress, { ...owner, id: origin.toolCallID, metadata: {
-            sessionID: child.id, status: "running", experimental: { subagent: origin },
-          } })
-          yield* sessions.bindSubagent(origin)
-          yield* sessions.prompt({ sessionID: child.id, id: origin.promptID, text: "Older follow-up", metadata: { experimental: { subagent: origin } } })
-          const recovery = { kind: "subagent" as const, parentSessionID: parent.id, childSessionID: child.id,
-            agent: "reviewer", description: "Follow-up", experimental: { subagent: origin } }
-          yield* subagents.start(recovery)
-          if (delivery === "live") yield* subagents.background(recovery)
-          else yield* jobs.background(child.id)
-          const notice = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
-            Stream.filter((event) => event.data.sessionID === parent.id && event.data.item.type === "synthetic"),
-            Stream.runHead, Effect.forkScoped({ startImmediately: true }),
-          )
-          yield* sessions.compact({ sessionID: child.id, delivery: "steer" })
-          yield* gate.release
-          yield* jobs.wait({ id: child.id })
-          yield* sessions.wait(child.id)
-          if (delivery === "restart") {
+      Effect.acquireRelease(
+        Effect.promise(() => tmpdir()),
+        (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+      ).pipe(
+        Effect.flatMap((dir) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const jobs = yield* Job.Service
+            const subagents = yield* SubagentJob.Service
+            const bus = yield* Bus.Service
+            const llm = yield* TestLLM.Test
+            const db = (yield* Database.Service).db
+            const parent = yield* sessions.create({
+              location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }),
+              model: parentModel,
+            })
+            yield* withSubagent(parent.location)
+            const child = yield* sessions.create({
+              parentID: parent.id,
+              agent: Agent.ID.make("reviewer"),
+              model: childModel,
+            })
+            const locations = yield* LocationServiceMap.Service
+            yield* SessionCompaction.Service.use((compaction) =>
+              compaction.transform((editor) => editor.configure({ autoContinue: false, keep: false })),
+            ).pipe(Effect.provide(locations.get(parent.location)))
+            yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: parent.id, reason: "auto" })
+            yield* bus.publish(SessionEvent.Compaction.Ended, {
+              sessionID: parent.id,
+              reason: "auto",
+              text: "Parent checkpoint",
+              pause: true,
+            })
+            yield* llm.push(
+              TestLLM.text("STALE ANSWER", "old"),
+              TestLLM.text("## Objective\n- PENDING FOLLOW-UP CHECKPOINT", "summary"),
+            )
+            const gate = yield* llm.gate()
+            yield* sessions.prompt({ sessionID: child.id, text: "Original work" })
+            yield* gate.started
+            const origin: SessionSubagent.Origin = {
+              parentSessionID: parent.id,
+              parentMessageID: SessionMessage.ID.create(),
+              toolCallID: "pending-follow-up",
+              childSessionID: child.id,
+              promptID: SessionMessage.ID.create(),
+              agent: Agent.ID.make("reviewer"),
+              description: "Follow-up",
+              resumed: true,
+              background: true,
+            }
+            const owner = { sessionID: parent.id, assistantMessageID: origin.parentMessageID }
+            yield* bus.publish(SessionEvent.Step.Started, {
+              ...owner,
+              agent: toolIdentity.agent,
+              model: parentModel,
+              started: 0,
+            })
+            yield* bus.publish(SessionEvent.Tool.Input.Started, { ...owner, id: origin.toolCallID, name: "subagent" })
+            yield* bus.publish(SessionEvent.Tool.Called, {
+              ...owner,
+              id: origin.toolCallID,
+              input: { prompt: "Older follow-up" },
+              executed: false,
+            })
+            yield* bus.publish(SessionEvent.Tool.Progress, {
+              ...owner,
+              id: origin.toolCallID,
+              metadata: {
+                sessionID: child.id,
+                status: "running",
+                experimental: { subagent: origin },
+              },
+            })
+            yield* sessions.bindSubagent(origin)
+            yield* sessions.prompt({
+              sessionID: child.id,
+              id: origin.promptID,
+              text: "Older follow-up",
+              metadata: { experimental: { subagent: origin } },
+            })
+            const recovery = {
+              kind: "subagent" as const,
+              parentSessionID: parent.id,
+              childSessionID: child.id,
+              agent: "reviewer",
+              description: "Follow-up",
+              experimental: { subagent: origin },
+            }
+            yield* subagents.start(recovery)
+            const notice = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
+              Stream.filter((event) => event.data.sessionID === parent.id && event.data.item.type === "synthetic"),
+              Stream.runHead,
+              Effect.forkScoped({ startImmediately: true }),
+            )
+            yield* sessions.compact({ sessionID: child.id, delivery: "steer" })
+            yield* gate.release
+            yield* jobs.wait({ id: child.id })
+            yield* sessions.wait(child.id)
+            if (delivery === "restart") {
+              const restart = yield* SessionRestart.Service
+              yield* restart.resumeSuspendedSessions
+              // Assert before awaiting the notice: a discarded marker must fail, not hang.
+              expect((yield* sessions.inbox(parent.id)).filter((item) => item.type === "synthetic")).toHaveLength(1)
+            }
+            yield* Fiber.join(notice)
+            const notifications = (yield* sessions.inbox(parent.id)).filter((item) => item.type === "synthetic")
+            expect(notifications).toHaveLength(1)
+            expect(notifications[0].payload.metadata?.state).toBe("compacted")
+            expect(notifications[0].payload.text).toContain("Task unfinished")
+            expect(notifications[0].payload.text).toContain("PENDING FOLLOW-UP CHECKPOINT")
+            expect(notifications[0].payload.text).not.toContain("STALE ANSWER")
+            expect(yield* sessions.subagent(parent.id, origin.parentMessageID, origin.toolCallID)).toMatchObject({
+              status: "compacted",
+              current: false,
+              routing: false,
+              output: "## Objective\n- PENDING FOLLOW-UP CHECKPOINT",
+            })
+            expect((yield* sessions.inbox(child.id)).map((item) => item.id)).toEqual([origin.promptID])
+            expect(yield* SessionContinuation.paused(db, child.id)).toBe(true)
+            yield* sessions.resume(child.id)
+            yield* sessions.resume(parent.id)
             const restart = yield* SessionRestart.Service
             yield* restart.resumeSuspendedSessions
-            // Assert before awaiting the notice: a discarded marker must fail, not hang.
-            expect((yield* sessions.inbox(parent.id)).filter((item) => item.type === "synthetic")).toHaveLength(1)
-          }
-          yield* Fiber.join(notice)
-          const notifications = (yield* sessions.inbox(parent.id)).filter((item) => item.type === "synthetic")
-          expect(notifications).toHaveLength(1)
-          expect(notifications[0].payload.metadata?.state).toBe("compacted")
-          expect(notifications[0].payload.text).toContain("Task unfinished")
-          expect(notifications[0].payload.text).toContain("PENDING FOLLOW-UP CHECKPOINT")
-          expect(notifications[0].payload.text).not.toContain("STALE ANSWER")
-          expect(yield* sessions.subagent(parent.id, origin.parentMessageID, origin.toolCallID)).toMatchObject({
-            status: "compacted", current: false, routing: false, output: "## Objective\n- PENDING FOLLOW-UP CHECKPOINT",
-          })
-          expect((yield* sessions.inbox(child.id)).map((item) => item.id)).toEqual([origin.promptID])
-          expect(yield* SessionContinuation.paused(db, child.id)).toBe(true)
-          yield* sessions.resume(child.id)
-          yield* sessions.resume(parent.id)
-          const restart = yield* SessionRestart.Service
-          yield* restart.resumeSuspendedSessions
-          expect((yield* sessions.inbox(parent.id)).filter((item) => item.type === "synthetic")).toEqual(notifications)
-          expect(yield* jobs.pendingBackground).toEqual([])
-          expect(yield* llm.requests()).toHaveLength(2)
-          const fresh = { ...origin, promptID: SessionMessage.ID.create() }
-          yield* sessions.prompt({ sessionID: child.id, id: fresh.promptID, text: "Fresh after checkpoint", resume: false,
-            metadata: { experimental: { subagent: fresh } } })
-          expect(yield* SessionContinuation.paused(db, child.id)).toBe(false)
-          expect(yield* sessions.subagent(parent.id, origin.parentMessageID, origin.toolCallID)).toMatchObject({ status: "compacted" })
-          yield* sessions.bindSubagent(fresh)
-          // A later invocation cannot claim the checkpoint that preceded its admission.
-          expect(yield* sessions.subagent(parent.id, fresh.parentMessageID, fresh.toolCallID)).toMatchObject({ status: "pending", current: false, routing: false })
-          yield* sessions.bindSubagent({ ...fresh, description: "Mismatched owner" })
-          expect(yield* sessions.subagent(parent.id, fresh.parentMessageID, fresh.toolCallID)).toBeUndefined()
-          expect((yield* sessions.inbox(child.id)).map((item) => item.id)).toEqual([origin.promptID, fresh.promptID])
-          expect(yield* llm.requests()).toHaveLength(2)
-        })),
+            expect((yield* sessions.inbox(parent.id)).filter((item) => item.type === "synthetic")).toEqual(
+              notifications,
+            )
+            expect(yield* jobs.pendingBackground).toEqual([])
+            expect(yield* llm.requests()).toHaveLength(2)
+            const fresh = { ...origin, promptID: SessionMessage.ID.create() }
+            yield* sessions.prompt({
+              sessionID: child.id,
+              id: fresh.promptID,
+              text: "Fresh after checkpoint",
+              resume: false,
+              metadata: { experimental: { subagent: fresh } },
+            })
+            expect(yield* SessionContinuation.paused(db, child.id)).toBe(false)
+            expect(yield* sessions.subagent(parent.id, origin.parentMessageID, origin.toolCallID)).toMatchObject({
+              status: "compacted",
+            })
+            yield* sessions.bindSubagent(fresh)
+            // A later invocation cannot claim the checkpoint that preceded its admission.
+            expect(yield* sessions.subagent(parent.id, fresh.parentMessageID, fresh.toolCallID)).toMatchObject({
+              status: "pending",
+              current: false,
+              routing: false,
+            })
+            yield* sessions.bindSubagent({ ...fresh, description: "Mismatched owner" })
+            expect(yield* sessions.subagent(parent.id, fresh.parentMessageID, fresh.toolCallID)).toBeUndefined()
+            expect((yield* sessions.inbox(child.id)).map((item) => item.id)).toEqual([origin.promptID, fresh.promptID])
+            expect(yield* llm.requests()).toHaveLength(2)
+          }),
+        ),
       ),
     )
   }
 
-  for (const mode of ["foreground", "background", "command"] as const) {
+  for (const mode of ["background", "command"] as const) {
     for (const keep of [false, 0] as const) {
       completionIt.live(`compacted child returns its checkpoint, not stale completion (${mode}, keep=${keep})`, () =>
-        Effect.acquireRelease(Effect.promise(() => tmpdir()), (dir) => Effect.promise(() => dir[Symbol.asyncDispose]())).pipe(
-          Effect.flatMap((dir) => Effect.gen(function* () {
-            const sessions = yield* Session.Service
-            const jobs = yield* Job.Service
-            const bus = yield* Bus.Service
-            const db = (yield* Database.Service).db
-            const llm = yield* TestLLM.Test
-            const parent = yield* sessions.create({ location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }), model: parentModel })
-            yield* withSubagent(parent.location)
-            const child = yield* sessions.create({ parentID: parent.id, agent: Agent.ID.make("reviewer"), model: childModel })
-            yield* llm.push(TestLLM.textWithUsage("STALE ASSISTANT RESPONSE", "old", 190_000))
-            yield* sessions.prompt({ sessionID: child.id, text: "Original child task" })
-            yield* sessions.wait(child.id)
-            const locations = yield* LocationServiceMap.Service
-            yield* SessionCompaction.Service.use((compaction) => compaction.transform((editor) => editor.configure({ autoContinue: false, keep })))
-              .pipe(Effect.provide(locations.get(parent.location)))
-            // Park the parent while jobs finish, exactly as an installed durable checkpoint does.
-            yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: parent.id, reason: "auto" })
-            yield* bus.publish(SessionEvent.Compaction.Ended, { sessionID: parent.id, reason: "auto", text: "Parent checkpoint", pause: true })
-            const checkpointOutputs: string[] = []
-            yield* bus.project(SessionEvent.Compaction.Ended, (event) => Effect.gen(function* () {
-              if (event.data.sessionID !== child.id) return
-              // Read inside checkpoint projection, before execution settlement can publish idle.
-              const checkpoint = yield* sessions.compacted(child.id)
-              expect(checkpoint).toContain("ACTUAL CHILD CHECKPOINT")
-              if (checkpoint) checkpointOutputs.push(checkpoint)
-              if (mode === "command") return
-              const owner = (yield* sessions.messages({ sessionID: parent.id })).find((message) =>
-                message.type === "assistant" && message.content.some((part) => part.type === "tool" && part.id === "compacting-child"))
-              expect(owner).toBeDefined()
-              const receipt = yield* sessions.subagent(parent.id, owner!.id, "compacting-child")
-              expect(receipt?.status).toBe("compacted")
-              expect(receipt?.output).toBe(checkpoint)
-            }).pipe(Effect.orDie))
-            yield* llm.push(TestLLM.text("## Objective\n- ACTUAL CHILD CHECKPOINT", "summary"))
-            const before = (yield* llm.requests()).length
-            if (mode === "command") {
-              yield* sessions.prompt({ sessionID: child.id, text: "Recent child request", resume: false })
-              const subagents = yield* SubagentJob.Service
-              yield* subagents.start({ kind: "subagent", parentSessionID: parent.id, childSessionID: child.id, agent: "reviewer", description: "Command child" })
-              const result = yield* jobs.block({ id: child.id, sessionID: parent.id })
-              expect(result?.info.output).toContain("ACTUAL CHILD CHECKPOINT")
-              expect(result?.info.output?.includes("Recent child request")).toBe(keep !== false)
-              expect(result?.info).toMatchObject({ status: "completed", taskStatus: "compacted" })
-            } else {
-              const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+        Effect.acquireRelease(
+          Effect.promise(() => tmpdir()),
+          (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+        ).pipe(
+          Effect.flatMap((dir) =>
+            Effect.gen(function* () {
+              const sessions = yield* Session.Service
+              const jobs = yield* Job.Service
+              const bus = yield* Bus.Service
+              const db = (yield* Database.Service).db
+              const llm = yield* TestLLM.Test
+              const parent = yield* sessions.create({
+                location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }),
+                model: parentModel,
+              })
+              yield* withSubagent(parent.location)
+              const child = yield* sessions.create({
+                parentID: parent.id,
+                agent: Agent.ID.make("reviewer"),
+                model: childModel,
+              })
+              yield* llm.push(TestLLM.textWithUsage("STALE ASSISTANT RESPONSE", "old", 190_000))
+              yield* sessions.prompt({ sessionID: child.id, text: "Original child task" })
+              yield* sessions.wait(child.id)
+              yield* sessions.wait(parent.id)
+              const locations = yield* LocationServiceMap.Service
+              yield* SessionCompaction.Service.use((compaction) =>
+                compaction.transform((editor) => editor.configure({ autoContinue: false, keep })),
+              ).pipe(Effect.provide(locations.get(parent.location)))
+              // Park the parent while jobs finish, exactly as an installed durable checkpoint does.
+              yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: parent.id, reason: "auto" })
+              yield* bus.publish(SessionEvent.Compaction.Ended, {
+                sessionID: parent.id,
+                reason: "auto",
+                text: "Parent checkpoint",
+                pause: true,
+              })
+              const checkpointOutputs: string[] = []
+              yield* bus.project(SessionEvent.Compaction.Ended, (event) =>
+                Effect.gen(function* () {
+                  if (event.data.sessionID !== child.id) return
+                  // Read inside checkpoint projection, before execution settlement can publish idle.
+                  const checkpoint = yield* sessions.compacted(child.id)
+                  expect(checkpoint).toContain("ACTUAL CHILD CHECKPOINT")
+                  if (checkpoint) checkpointOutputs.push(checkpoint)
+                  if (mode === "command") return
+                  const owner = (yield* sessions.messages({ sessionID: parent.id })).find(
+                    (message) =>
+                      message.type === "assistant" &&
+                      message.content.some((part) => part.type === "tool" && part.id === "compacting-child"),
+                  )
+                  expect(owner).toBeDefined()
+                  const receipt = yield* sessions.subagent(parent.id, owner!.id, "compacting-child")
+                  expect(receipt?.status).toBe("compacted")
+                  expect(receipt?.output).toBe(checkpoint)
+                }).pipe(Effect.orDie),
+              )
+              yield* llm.push(TestLLM.text("## Objective\n- ACTUAL CHILD CHECKPOINT", "summary"))
+              const before = (yield* llm.requests()).length
               const notification = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
                 Stream.filter((event) => event.data.sessionID === parent.id && event.data.item.type === "synthetic"),
-                Stream.runHead, Effect.forkScoped({ startImmediately: true }),
+                Stream.runHead,
+                Effect.forkScoped({ startImmediately: true }),
               )
-              const result = yield* invoke(registry, { sessionID: parent.id, ...toolIdentity, call: {
-                type: "tool-call", id: "compacting-child", name: SubagentTool.name,
-                input: { agent: "reviewer", description: "Compacting child", prompt: "Recent child request", sessionID: child.id, background: mode === "background" },
-              } })
-              expect(result.status).toBe("completed")
-              if (mode === "foreground") {
-                expect(result.metadata?.status).toBe("compacted")
-                expect(result.content).toEqual([{ type: "text", text: expect.stringContaining("ACTUAL CHILD CHECKPOINT") }])
-                expect(JSON.stringify(result.content)).toContain("Task unfinished")
-                expect(JSON.stringify(result.content)).not.toContain("STALE ASSISTANT RESPONSE")
-                expect(JSON.stringify(result.content).includes("Recent child request")).toBe(keep !== false)
+              if (mode === "command") {
+                yield* sessions.prompt({ sessionID: child.id, text: "Recent child request", resume: false })
+                const subagents = yield* SubagentJob.Service
+                yield* subagents.start({
+                  kind: "subagent",
+                  parentSessionID: parent.id,
+                  childSessionID: child.id,
+                  agent: "reviewer",
+                  description: "Command child",
+                })
               } else {
-                yield* Fiber.join(notification)
-                yield* sessions.wait(child.id)
-                const pending = (yield* sessions.inbox(parent.id)).filter((item) => item.type === "synthetic")
-                expect(pending).toHaveLength(1)
-                expect(pending[0].payload.text).toContain('state="compacted"')
-                expect(pending[0].payload.text).toContain("ACTUAL CHILD CHECKPOINT")
-                expect(pending[0].payload.text).not.toContain("STALE ASSISTANT RESPONSE")
-                expect(pending[0].payload.text.includes("Recent child request")).toBe(keep !== false)
-                yield* jobs.pendingBackground.pipe(Effect.repeat({ until: (markers) => markers.length === 0 }))
-                expect(yield* jobs.pendingBackground).toEqual([])
-                expect((yield* sessions.inbox(parent.id)).filter((item) => item.type === "synthetic")).toHaveLength(1)
+                const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+                const result = yield* invoke(registry, {
+                  sessionID: parent.id,
+                  ...toolIdentity,
+                  call: {
+                    type: "tool-call",
+                    id: "compacting-child",
+                    name: SubagentTool.name,
+                    input: {
+                      agent: "reviewer",
+                      description: "Compacting child",
+                      prompt: "Recent child request",
+                      sessionID: child.id,
+                    },
+                  },
+                })
+                expect(result.status).toBe("completed")
+                expect(result.metadata?.status).toBe("running")
               }
-            }
-            expect(checkpointOutputs).toHaveLength(1)
-            expect((yield* llm.requests()).length - before).toBe(1)
-            expect(yield* SessionContinuation.paused(db, child.id)).toBe(true)
-            expect(yield* SessionContinuation.paused(db, parent.id)).toBe(true)
-            yield* sessions.resume(child.id)
-            yield* sessions.resume(parent.id)
-            expect((yield* llm.requests()).length - before).toBe(1)
-            if (mode === "foreground") {
-              // The fixture leaves the invoking tool running: simulate restart after checkpoint
-              // but before the foreground caller records Tool.Success (there is no job marker).
-              const store = yield* SessionStore.Service
-              const restart = yield* SessionRestart.Service
-              yield* sessions.prompt({ sessionID: parent.id, text: "Inspect child checkpoint", resume: false })
-              yield* store.claim(parent.id)
-              yield* restart.resumeSuspendedSessions
-              yield* llm.wait(before + 2)
-              yield* sessions.wait(parent.id)
-              const tool = (yield* sessions.messages({ sessionID: parent.id })).flatMap((message) =>
-                message.type === "assistant" ? message.content : []).find((part) => part.type === "tool" && part.id === "compacting-child")
-              expect(tool).toMatchObject({ type: "tool", state: { status: "completed", metadata: { status: "compacted" } } })
-              expect(JSON.stringify(tool)).toContain("ACTUAL CHILD CHECKPOINT")
-              expect(JSON.stringify(tool)).toContain("Task unfinished")
-            }
-            // Explicit parent follow-up is human-equivalent admission for the child.
-            yield* sessions.prompt({ sessionID: child.id, text: "Explicit follow-up", resume: false })
-            expect(yield* SessionContinuation.paused(db, child.id)).toBe(false)
-          })),
+              yield* Fiber.join(notification)
+              yield* sessions.wait(child.id)
+              const pending = (yield* sessions.inbox(parent.id)).filter((item) => item.type === "synthetic")
+              expect(pending).toHaveLength(1)
+              expect(pending[0].payload.text).toContain('state="compacted"')
+              expect(pending[0].payload.text).toContain("ACTUAL CHILD CHECKPOINT")
+              expect(pending[0].payload.text).not.toContain("STALE ASSISTANT RESPONSE")
+              expect(pending[0].payload.text.includes("Recent child request")).toBe(keep !== false)
+              yield* jobs.pendingBackground.pipe(Effect.repeat({ until: (markers) => markers.length === 0 }))
+              expect(yield* jobs.pendingBackground).toEqual([])
+              expect((yield* sessions.inbox(parent.id)).filter((item) => item.type === "synthetic")).toHaveLength(1)
+              expect(checkpointOutputs).toHaveLength(1)
+              expect((yield* llm.requests()).length - before).toBe(1)
+              expect(yield* SessionContinuation.paused(db, child.id)).toBe(true)
+              expect(yield* SessionContinuation.paused(db, parent.id)).toBe(true)
+              yield* sessions.resume(child.id)
+              yield* sessions.resume(parent.id)
+              expect((yield* llm.requests()).length - before).toBe(1)
+              // Explicit parent follow-up is human-equivalent admission for the child.
+              yield* sessions.prompt({ sessionID: child.id, text: "Explicit follow-up", resume: false })
+              expect(yield* SessionContinuation.paused(db, child.id)).toBe(false)
+            }),
+          ),
         ),
       )
     }
   }
 
   completionIt.live("admits one durable completion across live delivery and restart replay", () =>
-    Effect.acquireRelease(
-      Effect.promise(() => tmpdir()),
-      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
-    ).pipe(
+    tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
           const sessions = yield* Session.Service
@@ -449,8 +541,9 @@ describe("SubagentTool", () => {
               if (event.data.sessionID !== parent.id || event.data.item.type !== "synthetic") return
               notifications.push(event.data.inboxID)
               const childID = event.data.item.payload.metadata?.childID
-              const marker = (yield* jobs.pendingBackground).find((job) =>
-                job.recovery.kind === "subagent" && job.recovery.childSessionID === childID)
+              const marker = (yield* jobs.pendingBackground).find(
+                (job) => job.recovery.kind === "subagent" && job.recovery.childSessionID === childID,
+              )
               // The marker must survive until admission commits, not merely until delivery starts.
               expect(marker?.status).toBe("completed")
               if (marker) yield* Deferred.succeed(admitted, { ...marker, admissionID: event.data.inboxID })
@@ -464,7 +557,7 @@ describe("SubagentTool", () => {
               type: "tool-call",
               id: "call-completion-replay",
               name: SubagentTool.name,
-              input: { agent: "reviewer", description: "background review", prompt: "review", background: true },
+              input: { agent: "reviewer", description: "background review", prompt: "review" },
             },
           })
           expect(result.status).toBe("completed")
@@ -474,15 +567,15 @@ describe("SubagentTool", () => {
           const messages = (yield* sessions.context(parent.id)).filter((message) => message.type === "synthetic")
           expect(messages).toEqual([
             expect.objectContaining({
-               id: marker.admissionID,
+              id: marker.admissionID,
               description: "background review",
-              text: `<subagent sessionID="${outputSessionID(result.metadata)}" state="completed" description="background review">\n${childText}\n</subagent>`,
-               metadata: expect.objectContaining({
+              text: `<background-result kind="subagent" sessionID="${outputSessionID(result.metadata)}" state="completed" description="background review">\n${childText}\n</background-result>`,
+              metadata: expect.objectContaining({
                 source: "subagent",
                 childID: outputSessionID(result.metadata),
                 agent: "reviewer",
                 state: "completed",
-               }),
+              }),
             }),
           ])
 
@@ -517,10 +610,7 @@ describe("SubagentTool", () => {
   )
 
   productionIt.live("registers globally while resolving agents from the caller location", () =>
-    Effect.acquireRelease(
-      Effect.promise(() => tmpdir()),
-      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
-    ).pipe(
+    tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
           const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
@@ -552,10 +642,7 @@ describe("SubagentTool", () => {
   )
 
   it.live("prevents subagents from launching subagents by default", () =>
-    Effect.acquireRelease(
-      Effect.promise(() => tmpdir()),
-      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
-    ).pipe(
+    tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
           const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
@@ -591,10 +678,7 @@ describe("SubagentTool", () => {
   )
 
   it.live("allows nested subagents up to the configured depth", () =>
-    Effect.acquireRelease(
-      Effect.promise(() => tmpdir()),
-      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
-    ).pipe(
+    tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
           yield* Effect.promise(() =>
@@ -621,12 +705,13 @@ describe("SubagentTool", () => {
 
           expect(settled).toMatchObject({
             status: "completed",
-            metadata: { status: "completed" },
-            content: [{ type: "text", text: expect.stringContaining(childText) }],
+            output: { status: "running" },
+            metadata: { status: "running" },
+            content: [{ type: "text", text: expect.stringContaining("working in the background") }],
           })
           expect(settled.metadata).toMatchObject({
             sessionID: outputSessionID(settled.metadata),
-            status: "completed",
+            status: "running",
           })
           expect((yield* sessions.get(outputSessionID(settled.metadata))).parentID).toBe(parent.id)
         }),
@@ -634,11 +719,8 @@ describe("SubagentTool", () => {
     ),
   )
 
-  it.live("runs a foreground child session and returns the final assistant text", () =>
-    Effect.acquireRelease(
-      Effect.promise(() => tmpdir()),
-      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
-    ).pipe(
+  it.live("starts a child session and returns the running handle", () =>
+    tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
           const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
@@ -663,12 +745,14 @@ describe("SubagentTool", () => {
 
           expect(settled).toMatchObject({
             status: "completed",
-            metadata: { status: "completed" },
-            content: [{ type: "text", text: expect.stringContaining(childText) }],
+            output: { status: "running" },
+            metadata: { status: "running" },
+            content: [{ type: "text", text: expect.stringContaining("working in the background") }],
           })
           const child = yield* sessions.get(outputSessionID(settled.metadata))
-          expect(settled.content).toEqual([{ type: "text", text: completedOutput(child.id) }])
-          expect(settled.metadata).toMatchObject({ sessionID: child.id, status: "completed" })
+          expect(settled.output).toMatchObject({ sessionID: child.id, status: "running" })
+          expect(settled.output.output).toContain(`sessionID: ${child.id}`)
+          expect(settled.metadata).toMatchObject({ sessionID: child.id, status: "running" })
           expect(progress[0]).toMatchObject({ sessionID: child.id, status: "running" })
           expect(child).toMatchObject({
             parentID: parent.id,
@@ -676,9 +760,9 @@ describe("SubagentTool", () => {
             agent: "reviewer",
             model: childModel,
           })
-          expect((yield* sessions.messages({ sessionID: child.id })).find((message) => message.type === "user")?.text).toBe(
-            "You are a subagent spawned by another session.\nreview this",
-          )
+          expect(
+            (yield* sessions.messages({ sessionID: child.id })).find((message) => message.type === "user")?.text,
+          ).toBe("You are a subagent spawned by another session.\nreview this")
 
           const fallback = yield* invoke(registry, {
             sessionID: parent.id,
@@ -698,10 +782,7 @@ describe("SubagentTool", () => {
   )
 
   it.live("continues an existing child session", () =>
-    Effect.acquireRelease(
-      Effect.promise(() => tmpdir()),
-      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
-    ).pipe(
+    tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
           const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
@@ -747,17 +828,18 @@ describe("SubagentTool", () => {
               message.type === "user" ? [message.text] : [],
             ),
           ).toEqual(["You are a subagent spawned by another session.\nreview this", "continue this"])
-          expect(second.content).toEqual([{ type: "text", text: completedOutput(childID) }])
+          expect(second).toMatchObject({
+            status: "completed",
+            output: { status: "running" },
+            metadata: { sessionID: childID, status: "running" },
+          })
         }),
       ),
     ),
   )
 
   it.live("steers a running child session in the background", () =>
-    Effect.acquireRelease(
-      Effect.promise(() => tmpdir()),
-      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
-    ).pipe(
+    tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
           const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
@@ -787,13 +869,13 @@ describe("SubagentTool", () => {
                 description: "follow up",
                 prompt: "continue while running",
                 sessionID: child.id,
-                background: true,
               },
             },
           })
 
           expect(result).toMatchObject({
             status: "completed",
+            output: { status: "running" },
             metadata: { sessionID: child.id, status: "running" },
           })
           expect((yield* sessions.inbox(child.id)).find((message) => message.type === "user")?.payload.text).toBe(
@@ -806,40 +888,27 @@ describe("SubagentTool", () => {
     ),
   )
 
-  it.live("follow-ups to a running background child return immediately and notify once per invocation", () =>
-    Effect.acquireRelease(
-      Effect.promise(() => tmpdir()),
-      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
-    ).pipe(
+  completionIt.live("follow-ups to a running child return immediately and notify once", () =>
+    tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
           const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
           const sessions = yield* Session.Service
           const parent = yield* sessions.create({ location, model: parentModel })
-          const child = yield* sessions.create({
-            parentID: parent.id,
-            title: "review",
-            agent: Agent.ID.make("reviewer"),
-            model: childModel,
-          })
           yield* withSubagent(parent.location)
           const locations = yield* LocationServiceMap.Service
           const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
           const jobs = yield* Job.Service
           const bus = yield* Bus.Service
-          const gate = yield* Deferred.make<void>()
-          yield* jobs.start({
-            id: child.id,
-            type: SubagentTool.name,
-            run: Deferred.await(gate).pipe(Effect.as("done")),
-          })
-          const notified = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
-            Stream.filter((event) => event.data.sessionID === parent.id && event.data.item.type === "synthetic"),
-            Stream.take(3),
+          const llm = yield* TestLLM.Test
+          const gate = yield* llm.gate()
+          const delivered = yield* bus.subscribe(SessionEvent.InboxDelivered).pipe(
+            Stream.filter((event) => event.data.sessionID === parent.id),
+            Stream.take(1),
             Stream.runCollect,
             Effect.forkScoped({ startImmediately: true }),
           )
-          const followUp = (id: string, input: { background?: boolean }) =>
+          const call = (id: string, input: { sessionID?: Session.ID }) =>
             invoke(registry, {
               sessionID: parent.id,
               ...toolIdentity,
@@ -847,32 +916,37 @@ describe("SubagentTool", () => {
                 type: "tool-call",
                 id,
                 name: SubagentTool.name,
-                input: { agent: "reviewer", description: "follow up", prompt: id, sessionID: child.id, ...input },
+                input: { agent: "reviewer", description: "review", prompt: id, ...input },
               },
             }).pipe(Effect.timeout("2 seconds"))
 
-          const launched = yield* followUp("call-launch", { background: true })
-          const steered = yield* followUp("call-steer", { background: true })
-          const unflagged = yield* followUp("call-steer-foreground", {})
-          ;[launched, steered, unflagged].forEach((result) =>
-            expect(result).toMatchObject({ metadata: { sessionID: child.id, status: "running" } }),
+          const launched = yield* call("call-launch", {})
+          const childID = outputSessionID(launched.metadata)
+          yield* gate.started
+          const steered = yield* call("call-steer", { sessionID: childID })
+          const followed = yield* call("call-steer-again", { sessionID: childID })
+          ;[launched, steered, followed].forEach((result) =>
+            expect(result).toMatchObject({ metadata: { sessionID: childID, status: "running" } }),
           )
 
-          yield* Deferred.succeed(gate, undefined)
-          yield* Fiber.join(notified).pipe(Effect.timeout("2 seconds"))
-          const notices = (yield* sessions.inbox(parent.id)).filter((item) => item.type === "synthetic")
-          expect(notices).toHaveLength(3)
-          expect(new Set(notices.map((item) => item.id)).size).toBe(3)
+          yield* gate.release
+          yield* Fiber.join(delivered).pipe(Effect.timeout("2 seconds"))
+          yield* sessions.wait(parent.id)
+          const notices = (yield* sessions.context(parent.id))
+            .filter((message) => message.type === "synthetic")
+            .filter((message) => message.metadata?.source === "subagent")
+          expect(notices).toHaveLength(1)
+          expect(notices[0]?.text).toContain(
+            `<background-result kind="subagent" sessionID="${childID}" state="completed"`,
+          )
+          expect(yield* jobs.pendingBackground).toEqual([])
         }),
       ),
     ),
   )
 
   it.live("rejects unrelated children and switches agents on continuation", () =>
-    Effect.acquireRelease(
-      Effect.promise(() => tmpdir()),
-      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
-    ).pipe(
+    tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
           const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
@@ -944,7 +1018,8 @@ describe("SubagentTool", () => {
           })
           expect(yield* call(switched.id, "call-switched-child")).toMatchObject({
             status: "completed",
-            metadata: { sessionID: switched.id, status: "completed" },
+            output: { status: "running" },
+            metadata: { sessionID: switched.id, status: "running" },
           })
           expect(yield* sessions.get(switched.id)).toMatchObject({
             agent: "reviewer",
@@ -953,7 +1028,8 @@ describe("SubagentTool", () => {
           // Switching to an agent without a configured model keeps the child's current model.
           expect(yield* call(switched.id, "call-modelless-switch", "fallback")).toMatchObject({
             status: "completed",
-            metadata: { sessionID: switched.id, status: "completed" },
+            output: { status: "running" },
+            metadata: { sessionID: switched.id, status: "running" },
           })
           expect(yield* sessions.get(switched.id)).toMatchObject({
             agent: "fallback",
@@ -965,10 +1041,7 @@ describe("SubagentTool", () => {
   )
 
   it.live("runs the child on an explicitly requested model", () =>
-    Effect.acquireRelease(
-      Effect.promise(() => tmpdir()),
-      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
-    ).pipe(
+    tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
           const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
@@ -991,13 +1064,21 @@ describe("SubagentTool", () => {
 
           // The requested model beats the agent's configured model.
           const spawned = yield* call("call-override", { model: "test/override#fast", sessionID: "" })
-          expect(spawned).toMatchObject({ status: "completed", metadata: { status: "completed" } })
+          expect(spawned).toMatchObject({
+            status: "completed",
+            output: { status: "running" },
+            metadata: { status: "running" },
+          })
           const child = yield* sessions.get(outputSessionID(spawned.metadata))
           expect(child).toMatchObject({ agent: "reviewer", model: overrideModel })
 
           // Continuing with a model switches the existing child even when the agent is unchanged.
           const continued = yield* call("call-override-continue", { sessionID: child.id, model: "test/override" })
-          expect(continued).toMatchObject({ status: "completed", metadata: { sessionID: child.id } })
+          expect(continued).toMatchObject({
+            status: "completed",
+            output: { status: "running" },
+            metadata: { sessionID: child.id, status: "running" },
+          })
           expect((yield* sessions.get(child.id)).model).toEqual({
             id: overrideModel.id,
             providerID: overrideModel.providerID,
@@ -1029,11 +1110,8 @@ describe("SubagentTool", () => {
     ),
   )
 
-  it.live("returns child runner failures as tool errors", () =>
-    Effect.acquireRelease(
-      Effect.promise(() => tmpdir()),
-      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
-    ).pipe(
+  completionIt.live("notifies once when background work completes", () =>
+    tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
           const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
@@ -1042,46 +1120,16 @@ describe("SubagentTool", () => {
           yield* withSubagent(parent.location)
           const locations = yield* LocationServiceMap.Service
           const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
-
-          expect(
-            yield* invoke(registry, {
-              sessionID: parent.id,
-              ...toolIdentity,
-              call: {
-                type: "tool-call",
-                id: "call-subagent-failure",
-                name: SubagentTool.name,
-                input: { agent: "reviewer", description: "fail review", prompt: "please fail" },
-              },
-            }),
-          ).toEqual({
-            status: "error",
-            error: {
-              type: "tool.execution",
-              message: expect.stringContaining("No model is available for session"),
-            },
-          })
-        }),
-      ),
-    ),
-  )
-
-  it.live("notifies once when background work completes", () =>
-    Effect.acquireRelease(
-      Effect.promise(() => tmpdir()),
-      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
-    ).pipe(
-      Effect.flatMap((dir) =>
-        Effect.gen(function* () {
-          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
-          const sessions = yield* Session.Service
-          const parent = yield* sessions.create({ location })
-          yield* withSubagent(parent.location)
-          const locations = yield* LocationServiceMap.Service
-          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+          const jobs = yield* Job.Service
           const bus = yield* Bus.Service
           const admitted = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
             Stream.filter((event) => event.data.sessionID === parent.id && event.data.item.type === "synthetic"),
+            Stream.take(1),
+            Stream.runCollect,
+            Effect.forkScoped({ startImmediately: true }),
+          )
+          const delivered = yield* bus.subscribe(SessionEvent.InboxDelivered).pipe(
+            Stream.filter((event) => event.data.sessionID === parent.id),
             Stream.take(1),
             Stream.runCollect,
             Effect.forkScoped({ startImmediately: true }),
@@ -1094,7 +1142,7 @@ describe("SubagentTool", () => {
               type: "tool-call",
               id: "call-background-subagent",
               name: SubagentTool.name,
-              input: { agent: "reviewer", description: "background review", prompt: "review", background: true },
+              input: { agent: "reviewer", description: "background review", prompt: "review" },
             },
           })
           const childID = outputSessionID(settled.metadata)
@@ -1107,7 +1155,9 @@ describe("SubagentTool", () => {
           const admission = Array.from(yield* Fiber.join(admitted))[0]
           expect(admission?.data.item.type).toBe("synthetic")
           if (admission?.data.item.type !== "synthetic") return yield* Effect.die("Expected synthetic inbox item")
-          expect(admission?.data.item.payload.text).toContain(`<subagent sessionID="${childID}" state="completed"`)
+          expect(admission?.data.item.payload.text).toContain(
+            `<background-result kind="subagent" sessionID="${childID}" state="completed"`,
+          )
           expect(admission?.data.item.payload).toMatchObject({
             description: "background review",
             metadata: {
@@ -1117,14 +1167,180 @@ describe("SubagentTool", () => {
               state: "completed",
             },
           })
-          const database = yield* Database.Service
-          yield* SessionInbox.promote(database.db, bus, parent.id, "steer")
+          yield* Fiber.join(delivered).pipe(Effect.timeout("2 seconds"))
+          yield* sessions.wait(parent.id)
           const synthetic = (yield* sessions.context(parent.id)).filter((message) => message.type === "synthetic")
           expect(synthetic).toHaveLength(1)
-          expect(synthetic[0]?.text).toContain(`<subagent sessionID="${childID}" state="completed"`)
+          expect(synthetic[0]?.text).toContain(
+            `<background-result kind="subagent" sessionID="${childID}" state="completed"`,
+          )
           expect(synthetic[0]?.text).toContain(childText)
+          expect(yield* jobs.pendingBackground).toEqual([])
         }),
       ),
     ),
+  )
+})
+
+/** A parent with the subagent tool registered, its child calls, and every synthetic notice it received. */
+const reportingFixture = () =>
+  Effect.gen(function* () {
+    const dir = yield* tmpdirScoped()
+    const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+    const sessions = yield* Session.Service
+    const parent = yield* sessions.create({ location, model: parentModel })
+    yield* withSubagent(parent.location)
+    const locations = yield* LocationServiceMap.Service
+    const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+    const call = (id: string, input: Record<string, unknown> = {}) =>
+      invoke(registry, {
+        sessionID: parent.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call" as const,
+          id,
+          name: SubagentTool.name,
+          input: { agent: "reviewer", description: "review", prompt: "review this", ...input },
+        },
+      })
+    // A notice is either still queued or already delivered to the parent; count both.
+    const notices = Effect.gen(function* () {
+      const pending = (yield* sessions.inbox(parent.id)).flatMap((item) =>
+        item.type === "synthetic" ? [{ text: item.payload.text, metadata: item.payload.metadata }] : [],
+      )
+      const delivered = (yield* sessions.context(parent.id)).flatMap((message) =>
+        message.type === "synthetic" ? [{ text: message.text, metadata: message.metadata }] : [],
+      )
+      return [...pending, ...delivered]
+    })
+    return { parent, sessions, call, notices }
+  })
+
+describe("SubagentTool reporting", () => {
+  completionIt.live("reports only the current busy period when an idle child is continued", () =>
+    Effect.gen(function* () {
+      const fixture = yield* reportingFixture()
+      const llm = yield* TestLLM.Test
+      yield* llm.push(TestLLM.text("first answer", "first"))
+
+      const first = yield* fixture.call("call-first")
+      const childID = outputSessionID(first.metadata)
+      yield* fixture.sessions.wait(childID)
+      yield* fixture.sessions.wait(fixture.parent.id)
+      const firstReports = (yield* fixture.notices).filter((notice) => notice.metadata?.["source"] === "subagent")
+      expect(firstReports).toHaveLength(1)
+      expect(firstReports[0]?.text).toContain("first answer")
+
+      const second = yield* fixture.call("call-second", { sessionID: childID })
+      expect(second).toMatchObject({
+        status: "completed",
+        output: { status: "running" },
+        metadata: { sessionID: childID, status: "running" },
+      })
+      yield* fixture.sessions.wait(childID)
+      yield* fixture.sessions.wait(fixture.parent.id)
+
+      const reports = (yield* fixture.notices).filter((notice) => notice.metadata?.["source"] === "subagent")
+      expect(reports).toHaveLength(2)
+      expect(reports[1]?.text).toContain(childText)
+      expect(reports[1]?.text).not.toContain("first answer")
+    }),
+  )
+
+  completionIt.live("reports a child runner failure to the parent", () =>
+    Effect.gen(function* () {
+      const fixture = yield* reportingFixture()
+      const llm = yield* TestLLM.Test
+      yield* llm.push(
+        TestLLM.failAfter(
+          new AIError({ reason: new InvalidRequestError({ message: "provider exploded" }) }),
+          StreamEvent.textStart({ id: "failed" }),
+        ),
+      )
+
+      const settled = yield* fixture.call("call-failing-child", { description: "fail review" })
+      const childID = outputSessionID(settled.metadata)
+      expect(settled).toMatchObject({
+        status: "completed",
+        output: { status: "running" },
+        metadata: { sessionID: childID, status: "running" },
+      })
+      yield* fixture.sessions.wait(childID)
+      yield* fixture.sessions.wait(fixture.parent.id)
+
+      const reports = (yield* fixture.notices).filter((notice) => notice.metadata?.["source"] === "subagent")
+      expect(reports).toHaveLength(1)
+      expect(reports[0]?.text).toContain(`<background-result kind="subagent" sessionID="${childID}" state="error"`)
+      expect(reports[0]?.text).toContain("provider exploded")
+    }),
+  )
+})
+
+describe("SubagentJob cancellation", () => {
+  it.live("interrupts the child only for an explicit cancel and preserves shutdown claims", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const scope = yield* Scope.make()
+      const cancelStarted = yield* Deferred.make<void>()
+      const shutdownStarted = yield* Deferred.make<void>()
+      const cancelChild = Session.ID.make("ses_job_cancel_child")
+      const shutdownChild = Session.ID.make("ses_job_shutdown_child")
+      const interrupts: Session.ID[] = []
+      const interrupted = new Set<Session.ID>()
+      const claimed = new Set<Session.ID>()
+      const execution = SessionExecution.Service.of({
+        active: Effect.succeed(new Set<Session.ID>()),
+        isActive: () => Effect.succeed(false),
+        resume: (sessionID) =>
+          Effect.sync(() => claimed.add(sessionID)).pipe(
+            Effect.andThen(
+              sessionID === cancelChild
+                ? Deferred.succeed(cancelStarted, undefined)
+                : Deferred.succeed(shutdownStarted, undefined),
+            ),
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() => Effect.sync(() => interrupted.add(sessionID))),
+          ),
+        wake: () => Effect.void,
+        interrupt: (sessionID) =>
+          Effect.sync(() => {
+            interrupts.push(sessionID)
+            claimed.delete(sessionID)
+            return true
+          }),
+        awaitIdle: () => Effect.void,
+      })
+      const jobs = yield* Job.make.pipe(Scope.provide(scope), Effect.provideService(Database.Service, database))
+      const context = yield* Layer.buildWithScope(
+        SubagentJob.layer.pipe(
+          Layer.provide(Layer.succeed(SessionExecution.Service, execution)),
+          Layer.provide(Layer.succeed(Job.Service, jobs)),
+        ),
+        scope,
+      )
+      const subagents = Context.get(context, SubagentJob.Service)
+      const recovery = (parent: string, child: Session.ID) => ({
+        kind: "subagent" as const,
+        parentSessionID: Session.ID.make(parent),
+        childSessionID: child,
+        agent: "reviewer",
+        description: "review",
+      })
+
+      yield* subagents.start(recovery("ses_job_cancel_parent", cancelChild))
+      yield* Deferred.await(cancelStarted)
+      yield* jobs.cancel(cancelChild)
+      expect(interrupted.has(cancelChild)).toBe(true)
+      expect(interrupts).toEqual([cancelChild])
+      expect(claimed.has(cancelChild)).toBe(false)
+
+      // A server shutdown interrupts the job fiber but must not release the child's claim.
+      yield* subagents.start(recovery("ses_job_shutdown_parent", shutdownChild))
+      yield* Deferred.await(shutdownStarted)
+      yield* Scope.close(scope, Exit.void)
+      expect(interrupted.has(shutdownChild)).toBe(true)
+      expect(interrupts).toEqual([cancelChild])
+      expect(claimed.has(shutdownChild)).toBe(true)
+    }),
   )
 })

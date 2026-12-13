@@ -2,20 +2,41 @@ import { Schema } from "effect"
 import { LLM } from "@opencode/schema/llm"
 import { ContentBlockID, ToolCallID } from "./ids.js"
 import {
+  AssistantMessage,
   Message,
   CompactionPart,
   ToolCallPart,
   ToolOutput,
   ToolResultPart,
   ToolResultValue,
-  type ContentPart,
 } from "./messages.js"
-import { ProviderMetadata } from "./options.js"
-import { ProviderFailureClassification } from "./errors.js"
+import { NativeMetadata } from "./options.js"
 import { Media } from "../media.js"
 
 export const FinishReason = LLM.FinishReason
 export type FinishReason = Schema.Schema.Type<typeof FinishReason>
+
+/** Image usage in the units the provider reported. `tokens` is a subset of `Usage.inputTokens` or `outputTokens`. */
+export const ImageMeter = Schema.Struct({
+  tokens: Schema.optional(Schema.Number),
+  images: Schema.optional(Schema.Number),
+  megapixels: Schema.optional(Schema.Number),
+}).annotate({ identifier: "AI.ImageMeter" })
+export type ImageMeter = Schema.Schema.Type<typeof ImageMeter>
+
+/** Audio usage in the units the provider reported. `tokens` is a subset of `Usage.inputTokens` or `outputTokens`. */
+export const AudioMeter = Schema.Struct({
+  tokens: Schema.optional(Schema.Number),
+  seconds: Schema.optional(Schema.Number),
+}).annotate({ identifier: "AI.AudioMeter" })
+export type AudioMeter = Schema.Schema.Type<typeof AudioMeter>
+
+/** Video usage in the units the provider reported. `tokens` is a subset of `Usage.inputTokens` or `outputTokens`. */
+export const VideoMeter = Schema.Struct({
+  tokens: Schema.optional(Schema.Number),
+  seconds: Schema.optional(Schema.Number),
+}).annotate({ identifier: "AI.VideoMeter" })
+export type VideoMeter = Schema.Schema.Type<typeof VideoMeter>
 
 /**
  * Token usage reported by an LLM provider.
@@ -57,10 +78,16 @@ export type FinishReason = Schema.Schema.Type<typeof FinishReason>
  *   expose that subset as `output_tokens_details.thinking_tokens`, which maps
  *   to `reasoningTokens`; older responses leave it undefined.
  *
- * `providerMetadata` always carries the provider's raw usage payload —
+ * Media endpoints (images, video, speech, transcription) and decision or embedding
+ * hosts report through the same type. `image`, `audio` and `video` hold what
+ * the provider metered per modality, `webSearches` the provider-executed
+ * searches, and `experimental` units still being settled. Every field holds
+ * only provider-reported values; nothing is derived from the request.
+ *
+ * `native` always carries the provider's raw usage payload —
  * keyed by provider name (`{ openai: ... }`, `{ anthropic: ... }`, etc.)
  * — for fields we don't normalize and for billing-level audit trails.
- * Matches the same escape-hatch field on `LLMEvent`.
+ * Matches the same escape-hatch field on `StreamEvent`.
  */
 export class Usage extends Schema.Class<Usage>("AI.Usage")({
   /** Effective input size of the final message iteration, when reported; not billed totals. */
@@ -72,13 +99,27 @@ export class Usage extends Schema.Class<Usage>("AI.Usage")({
   cacheWriteInputTokens: Schema.optional(Schema.Number),
   reasoningTokens: Schema.optional(Schema.Number),
   totalTokens: Schema.optional(Schema.Number),
+  /** Web searches the provider ran with its built-in search tool for this request. */
+  webSearches: Schema.optional(Schema.Number),
+  image: Schema.optional(Schema.Struct({ input: Schema.optional(ImageMeter), output: Schema.optional(ImageMeter) })),
+  audio: Schema.optional(Schema.Struct({ input: Schema.optional(AudioMeter), output: Schema.optional(AudioMeter) })),
+  video: Schema.optional(Schema.Struct({ input: Schema.optional(VideoMeter), output: Schema.optional(VideoMeter) })),
+  /** Units whose place in `Usage` may still change. */
+  experimental: Schema.optional(
+    Schema.Struct({
+      /** Input text characters a character-metered endpoint reported, such as text-to-speech. */
+      inputCharacters: Schema.optional(Schema.Number),
+      /** Credits the provider charged in its plan's own unit, not USD (ElevenLabs `character-cost`). */
+      planCredits: Schema.optional(Schema.Number),
+    }),
+  ),
   /**
-   * USD the endpoint says it charged for this request, as OpenRouter, LiteLLM and OpenCode Zen report it in
-   * `usage.cost`. `0` is authoritative: the request was free or a subscription covered it. Absent, callers price the
-   * tokens themselves.
+   * What the call cost in USD. `provider`: what the host reported it charged (OpenRouter, LiteLLM, OpenCode, xAI, ...),
+   * where `0` means free or covered by a subscription; it always wins. `estimate`: computed from the model's `cost`
+   * when the host reported nothing. Absent when neither is known.
    */
-  cost: Schema.optional(Schema.Number),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  cost: Schema.optional(Schema.Struct({ usd: Schema.Number, source: Schema.Literals(["provider", "estimate"]) })),
+  native: Schema.optional(NativeMetadata),
 }) {
   /**
    * Non-reasoning output tokens (including compaction summaries) — `outputTokens` minus `reasoningTokens`, clamped
@@ -86,58 +127,26 @@ export class Usage extends Schema.Class<Usage>("AI.Usage")({
    * means a provider reporting `reasoningTokens > outputTokens` produces a
    * harmless zero rather than a negative that crashes downstream schemas.
    */
-  get visibleOutputTokens() {
-    return Math.max(0, (this.outputTokens ?? 0) - (this.reasoningTokens ?? 0))
+  static visibleOutputTokens(usage: Usage) {
+    return Math.max(0, (usage.outputTokens ?? 0) - (usage.reasoningTokens ?? 0))
   }
 
-  static from(input: UsageInput) {
+  static override make(input: UsageInput) {
     return input instanceof Usage ? input : new Usage(input)
   }
 }
 
 export type UsageInput = Usage | ConstructorParameters<typeof Usage>[0]
 
-/**
- * Usage reported by media routes. Providers bill images, video, speech, and transcription in different units, so
- * each response carries the unit it was actually metered in instead of forcing everything into tokens.
- */
-export const MediaUsage = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal("tokens"),
-    input: Schema.optional(Schema.Number),
-    output: Schema.optional(Schema.Number),
-    total: Schema.optional(Schema.Number),
-    details: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-  }),
-  Schema.Struct({ type: Schema.Literal("seconds"), seconds: Schema.Number }),
-  Schema.Struct({ type: Schema.Literal("characters"), characters: Schema.Number }),
-  Schema.Struct({ type: Schema.Literal("credits"), credits: Schema.Number }),
-  Schema.Struct({ type: Schema.Literal("compute"), seconds: Schema.Number }),
-])
-  .pipe(Schema.toTaggedUnion("type"))
-  .annotate({ identifier: "AI.MediaUsage" })
-export type MediaUsage = Schema.Schema.Type<typeof MediaUsage>
-
-/** Token usage from a provider's counts. A usage object without any count is no usage, so it returns undefined. */
-export const tokenUsage = (counts: {
-  readonly input?: number
-  readonly output?: number
-  readonly total?: number
-  readonly details?: Record<string, unknown>
-}): MediaUsage | undefined =>
-  counts.input === undefined && counts.output === undefined && counts.total === undefined
-    ? undefined
-    : { type: "tokens", ...counts }
-
 /** A replacement context window, not an assistant message to append to prior history. */
-export class CompactionResponse extends Schema.Class<CompactionResponse>("LLM.CompactionResponse")({
+export class CompactionResponse extends Schema.Class<CompactionResponse>("AI.CompactionResponse")({
   replacement: Schema.Array(Message),
   usage: Schema.optional(Usage),
 }) {}
 
 /** A checkpoint only; retained history and replacement-window construction belong to the caller. */
 export class CompactionCheckpointResponse extends Schema.Class<CompactionCheckpointResponse>(
-  "LLM.CompactionCheckpointResponse",
+  "AI.CompactionCheckpointResponse",
 )({
   checkpoint: CompactionPart.pipe(
     Schema.refine(
@@ -153,22 +162,22 @@ export class CompactionCheckpointResponse extends Schema.Class<CompactionCheckpo
 export const StepStart = Schema.Struct({
   type: Schema.tag("step-start"),
   index: Schema.Number,
-}).annotate({ identifier: "LLM.Event.StepStart" })
+}).annotate({ identifier: "AI.Event.StepStart" })
 export type StepStart = Schema.Schema.Type<typeof StepStart>
 
 export const TextStart = Schema.Struct({
   type: Schema.tag("text-start"),
   id: ContentBlockID,
-  providerMetadata: Schema.optional(ProviderMetadata),
-}).annotate({ identifier: "LLM.Event.TextStart" })
+  native: Schema.optional(NativeMetadata),
+}).annotate({ identifier: "AI.Event.TextStart" })
 export type TextStart = Schema.Schema.Type<typeof TextStart>
 
 export const TextDelta = Schema.Struct({
   type: Schema.tag("text-delta"),
   id: ContentBlockID,
   text: Schema.String,
-  providerMetadata: Schema.optional(ProviderMetadata),
-}).annotate({ identifier: "LLM.Event.TextDelta" })
+  native: Schema.optional(NativeMetadata),
+}).annotate({ identifier: "AI.Event.TextDelta" })
 export type TextDelta = Schema.Schema.Type<typeof TextDelta>
 
 export const TextEnd = Schema.Struct({
@@ -176,23 +185,23 @@ export const TextEnd = Schema.Struct({
   id: ContentBlockID,
   /** Authoritative complete value; replaces accumulated deltas when present. */
   text: Schema.optional(Schema.String),
-  providerMetadata: Schema.optional(ProviderMetadata),
-}).annotate({ identifier: "LLM.Event.TextEnd" })
+  native: Schema.optional(NativeMetadata),
+}).annotate({ identifier: "AI.Event.TextEnd" })
 export type TextEnd = Schema.Schema.Type<typeof TextEnd>
 
 export const ReasoningStart = Schema.Struct({
   type: Schema.tag("reasoning-start"),
   id: ContentBlockID,
-  providerMetadata: Schema.optional(ProviderMetadata),
-}).annotate({ identifier: "LLM.Event.ReasoningStart" })
+  native: Schema.optional(NativeMetadata),
+}).annotate({ identifier: "AI.Event.ReasoningStart" })
 export type ReasoningStart = Schema.Schema.Type<typeof ReasoningStart>
 
 export const ReasoningDelta = Schema.Struct({
   type: Schema.tag("reasoning-delta"),
   id: ContentBlockID,
   text: Schema.String,
-  providerMetadata: Schema.optional(ProviderMetadata),
-}).annotate({ identifier: "LLM.Event.ReasoningDelta" })
+  native: Schema.optional(NativeMetadata),
+}).annotate({ identifier: "AI.Event.ReasoningDelta" })
 export type ReasoningDelta = Schema.Schema.Type<typeof ReasoningDelta>
 
 export const ReasoningEnd = Schema.Struct({
@@ -200,8 +209,8 @@ export const ReasoningEnd = Schema.Struct({
   id: ContentBlockID,
   /** Authoritative complete value; replaces accumulated deltas when present. */
   text: Schema.optional(Schema.String),
-  providerMetadata: Schema.optional(ProviderMetadata),
-}).annotate({ identifier: "LLM.Event.ReasoningEnd" })
+  native: Schema.optional(NativeMetadata),
+}).annotate({ identifier: "AI.Event.ReasoningEnd" })
 export type ReasoningEnd = Schema.Schema.Type<typeof ReasoningEnd>
 
 export const ToolInputStart = Schema.Struct({
@@ -210,8 +219,8 @@ export const ToolInputStart = Schema.Struct({
   name: Schema.String,
   namespace: Schema.optional(Schema.String),
   providerExecuted: Schema.optional(Schema.Boolean),
-  providerMetadata: Schema.optional(ProviderMetadata),
-}).annotate({ identifier: "LLM.Event.ToolInputStart" })
+  native: Schema.optional(NativeMetadata),
+}).annotate({ identifier: "AI.Event.ToolInputStart" })
 export type ToolInputStart = Schema.Schema.Type<typeof ToolInputStart>
 
 export const ToolInputDelta = Schema.Struct({
@@ -222,7 +231,7 @@ export const ToolInputDelta = Schema.Struct({
   text: Schema.String,
   /** Best-effort parse of all input fragments received through this delta. */
   input: Schema.optional(Schema.Unknown),
-}).annotate({ identifier: "LLM.Event.ToolInputDelta" })
+}).annotate({ identifier: "AI.Event.ToolInputDelta" })
 export type ToolInputDelta = Schema.Schema.Type<typeof ToolInputDelta>
 
 export const ToolInputEnd = Schema.Struct({
@@ -230,8 +239,8 @@ export const ToolInputEnd = Schema.Struct({
   id: ToolCallID,
   name: Schema.String,
   namespace: Schema.optional(Schema.String),
-  providerMetadata: Schema.optional(ProviderMetadata),
-}).annotate({ identifier: "LLM.Event.ToolInputEnd" })
+  native: Schema.optional(NativeMetadata),
+}).annotate({ identifier: "AI.Event.ToolInputEnd" })
 export type ToolInputEnd = Schema.Schema.Type<typeof ToolInputEnd>
 
 /** A local tool call whose final input could not be decoded. */
@@ -241,7 +250,7 @@ export const ToolInputError = Schema.Struct({
   name: Schema.String,
   namespace: Schema.optional(Schema.String),
   raw: Schema.String,
-}).annotate({ identifier: "LLM.Event.ToolInputError" })
+}).annotate({ identifier: "AI.Event.ToolInputError" })
 export type ToolInputError = Schema.Schema.Type<typeof ToolInputError>
 
 export const ToolCall = Schema.Struct({
@@ -251,8 +260,8 @@ export const ToolCall = Schema.Struct({
   namespace: Schema.optional(Schema.String),
   input: Schema.Unknown,
   providerExecuted: Schema.optional(Schema.Boolean),
-  providerMetadata: Schema.optional(ProviderMetadata),
-}).annotate({ identifier: "LLM.Event.ToolCall" })
+  native: Schema.optional(NativeMetadata),
+}).annotate({ identifier: "AI.Event.ToolCall" })
 export type ToolCall = Schema.Schema.Type<typeof ToolCall>
 
 export const ToolResult = Schema.Struct({
@@ -263,72 +272,54 @@ export const ToolResult = Schema.Struct({
   result: ToolResultValue,
   output: Schema.optional(ToolOutput),
   providerExecuted: Schema.optional(Schema.Boolean),
-  providerMetadata: Schema.optional(ProviderMetadata),
-}).annotate({ identifier: "LLM.Event.ToolResult" })
+  native: Schema.optional(NativeMetadata),
+}).annotate({ identifier: "AI.Event.ToolResult" })
 export type ToolResult = Schema.Schema.Type<typeof ToolResult>
 
-export const ToolError = Schema.Struct({
-  type: Schema.tag("tool-error"),
-  id: ToolCallID,
-  name: Schema.String,
-  namespace: Schema.optional(Schema.String),
-  message: Schema.String,
-  error: Schema.optional(Schema.Defect()),
-  providerMetadata: Schema.optional(ProviderMetadata),
-}).annotate({ identifier: "LLM.Event.ToolError" })
-export type ToolError = Schema.Schema.Type<typeof ToolError>
-
-export const FinishReasonDetails = Schema.Struct({
-  normalized: FinishReason,
+/** Why a model call stopped: the normalized `reason`, a human-readable `detail`, and the provider's `raw` finish reason. */
+export const FinishDetails = Schema.Struct({
+  reason: FinishReason,
+  /** The provider's human-readable explanation, such as why a content filter stopped the response. */
+  detail: Schema.optional(Schema.String),
   raw: Schema.optional(Schema.String),
-  /** The provider's policy area for a content-filter finish, such as `cyber`. */
-  category: Schema.optional(Schema.String),
-  /** The provider's human-readable reason for a content-filter finish. */
-  explanation: Schema.optional(Schema.String),
-}).annotate({ identifier: "LLM.FinishReasonDetails" })
-export type FinishReasonDetails = Schema.Schema.Type<typeof FinishReasonDetails>
+}).annotate({ identifier: "AI.FinishDetails" })
+export type FinishDetails = Schema.Schema.Type<typeof FinishDetails>
 
 export const StepFinish = Schema.Struct({
   type: Schema.tag("step-finish"),
   index: Schema.Number,
-  reason: FinishReasonDetails,
+  ...FinishDetails.fields,
   usage: Schema.optional(Usage),
-  providerMetadata: Schema.optional(ProviderMetadata),
-}).annotate({ identifier: "LLM.Event.StepFinish" })
+  native: Schema.optional(NativeMetadata),
+}).annotate({ identifier: "AI.Event.StepFinish" })
 export type StepFinish = Schema.Schema.Type<typeof StepFinish>
 
 export const Finish = Schema.Struct({
   type: Schema.tag("finish"),
-  reason: FinishReasonDetails,
+  ...FinishDetails.fields,
   usage: Schema.optional(Usage),
-  providerMetadata: Schema.optional(ProviderMetadata),
-}).annotate({ identifier: "LLM.Event.Finish" })
+  /** The final assistant message, set by `ai.stream` and `ai.loop`. */
+  message: Schema.optional(AssistantMessage),
+  native: Schema.optional(NativeMetadata),
+}).annotate({ identifier: "AI.Event.Finish" })
 export type Finish = Schema.Schema.Type<typeof Finish>
 
 /** A generated media asset (image, audio, …) emitted by the model as first-class output rather than a tool result. */
 export const MediaEvent = Schema.Struct({
   type: Schema.tag("media"),
   media: Media.AssetSchema,
-  providerMetadata: Schema.optional(ProviderMetadata),
-}).annotate({ identifier: "LLM.Event.Media" })
+  native: Schema.optional(NativeMetadata),
+}).annotate({ identifier: "AI.Event.Media" })
 export type MediaEvent = Schema.Schema.Type<typeof MediaEvent>
-
-export const ProviderErrorEvent = Schema.Struct({
-  type: Schema.tag("provider-error"),
-  message: Schema.String,
-  classification: Schema.optional(ProviderFailureClassification),
-  providerMetadata: Schema.optional(ProviderMetadata),
-}).annotate({ identifier: "LLM.Event.ProviderError" })
-export type ProviderErrorEvent = Schema.Schema.Type<typeof ProviderErrorEvent>
 
 /** One provider frame as received, emitted before the events parsed from it when the request sets `includeRaw`. */
 export const RawEvent = Schema.Struct({
   type: Schema.tag("raw"),
   data: Schema.Unknown,
-}).annotate({ identifier: "LLM.Event.Raw" })
+}).annotate({ identifier: "AI.Event.Raw" })
 export type RawEvent = Schema.Schema.Type<typeof RawEvent>
 
-const llmEventTagged = Schema.Union([
+const streamEventTagged = Schema.Union([
   CompactionPart,
   StepStart,
   TextStart,
@@ -343,11 +334,9 @@ const llmEventTagged = Schema.Union([
   ToolInputError,
   ToolCall,
   ToolResult,
-  ToolError,
   MediaEvent,
   StepFinish,
   Finish,
-  ProviderErrorEvent,
   RawEvent,
 ]).pipe(Schema.toTaggedUnion("type"))
 
@@ -359,12 +348,7 @@ type WithUsage<Event extends { readonly usage?: Usage }> = Omit<Event, "type" | 
 const contentBlockID = (value: ContentBlockID | string) => ContentBlockID.make(value)
 const toolCallID = (value: ToolCallID | string) => ToolCallID.make(value)
 
-/**
- * camelCase aliases for `LLMEvent.guards` (provided by `Schema.toTaggedUnion`).
- * Lets consumers write `events.filter(LLMEvent.is.toolCall)` instead of
- * `events.filter(LLMEvent.guards["tool-call"])`.
- */
-export const LLMEvent = Object.assign(llmEventTagged, {
+export const StreamEvent = Object.assign(streamEventTagged, {
   compaction: CompactionPart.make,
   stepStart: StepStart.make,
   textStart: (input: WithID<TextStart, ContentBlockID>) => TextStart.make({ ...input, id: contentBlockID(input.id) }),
@@ -390,50 +374,26 @@ export const LLMEvent = Object.assign(llmEventTagged, {
       id: toolCallID(input.id),
       output: input.output === undefined ? undefined : ToolOutput.make(input.output.structured, input.output.content),
     }),
-  toolError: (input: WithID<ToolError, ToolCallID>) => ToolError.make({ ...input, id: toolCallID(input.id) }),
   media: MediaEvent.make,
   stepFinish: (input: WithUsage<StepFinish>) =>
     StepFinish.make({
       ...input,
-      usage: input.usage === undefined ? undefined : Usage.from(input.usage),
+      usage: input.usage === undefined ? undefined : Usage.make(input.usage),
     }),
   finish: (input: WithUsage<Finish>) =>
     Finish.make({
       ...input,
-      usage: input.usage === undefined ? undefined : Usage.from(input.usage),
+      usage: input.usage === undefined ? undefined : Usage.make(input.usage),
     }),
-  providerError: ProviderErrorEvent.make,
   raw: RawEvent.make,
-  is: {
-    compaction: llmEventTagged.guards.compaction,
-    stepStart: llmEventTagged.guards["step-start"],
-    textStart: llmEventTagged.guards["text-start"],
-    textDelta: llmEventTagged.guards["text-delta"],
-    textEnd: llmEventTagged.guards["text-end"],
-    reasoningStart: llmEventTagged.guards["reasoning-start"],
-    reasoningDelta: llmEventTagged.guards["reasoning-delta"],
-    reasoningEnd: llmEventTagged.guards["reasoning-end"],
-    toolInputStart: llmEventTagged.guards["tool-input-start"],
-    toolInputDelta: llmEventTagged.guards["tool-input-delta"],
-    toolInputEnd: llmEventTagged.guards["tool-input-end"],
-    toolInputError: llmEventTagged.guards["tool-input-error"],
-    toolCall: llmEventTagged.guards["tool-call"],
-    toolResult: llmEventTagged.guards["tool-result"],
-    toolError: llmEventTagged.guards["tool-error"],
-    media: llmEventTagged.guards.media,
-    stepFinish: llmEventTagged.guards["step-finish"],
-    finish: llmEventTagged.guards.finish,
-    providerError: llmEventTagged.guards["provider-error"],
-    raw: llmEventTagged.guards.raw,
-  },
 })
-export type LLMEvent = Schema.Schema.Type<typeof llmEventTagged>
+export type StreamEvent = Schema.Schema.Type<typeof streamEventTagged>
 
 /** Joins deltas per fragment, letting an authoritative end value replace that fragment's accumulated deltas. */
 const joinFragments = (
-  events: ReadonlyArray<LLMEvent>,
-  isDelta: (event: LLMEvent) => event is LLMEvent & { id: string; text: string },
-  isEnd: (event: LLMEvent) => event is LLMEvent & { id: string; text?: string },
+  events: ReadonlyArray<StreamEvent>,
+  isDelta: (event: StreamEvent) => event is StreamEvent & { id: string; text: string },
+  isEnd: (event: StreamEvent) => event is StreamEvent & { id: string; text?: string },
 ) => {
   const order: string[] = []
   const parts = new Map<string, string>()
@@ -450,13 +410,21 @@ const joinFragments = (
   return order.map((id) => parts.get(id)).join("")
 }
 
-const responseText = (events: ReadonlyArray<LLMEvent>) =>
-  joinFragments(events, LLMEvent.is.textDelta, LLMEvent.is.textEnd)
+const responseText = (events: ReadonlyArray<StreamEvent>) =>
+  joinFragments(
+    events,
+    (event) => event.type === "text-delta",
+    (event) => event.type === "text-end",
+  )
 
-const responseReasoning = (events: ReadonlyArray<LLMEvent>) =>
-  joinFragments(events, LLMEvent.is.reasoningDelta, LLMEvent.is.reasoningEnd)
+const responseReasoning = (events: ReadonlyArray<StreamEvent>) =>
+  joinFragments(
+    events,
+    (event) => event.type === "reasoning-delta",
+    (event) => event.type === "reasoning-end",
+  )
 
-const responseUsage = (events: ReadonlyArray<LLMEvent>) =>
+const responseUsage = (events: ReadonlyArray<StreamEvent>) =>
   events.reduce<Usage | undefined>(
     (usage, event) => ("usage" in event && event.usage !== undefined ? event.usage : usage),
     undefined,
@@ -465,21 +433,21 @@ const responseUsage = (events: ReadonlyArray<LLMEvent>) =>
 interface ContentAssembly {
   readonly contentIndex: number
   readonly text: string
-  readonly providerMetadata?: ProviderMetadata
+  readonly native?: NativeMetadata
 }
 
 interface ToolInputAssembly {
   readonly name: string
   readonly namespace?: string
   readonly text: string
-  readonly providerMetadata?: ProviderMetadata
+  readonly native?: NativeMetadata
 }
 
 interface ResponseState {
-  readonly events: ReadonlyArray<LLMEvent>
-  readonly message: Message
+  readonly events: StreamEvent[]
+  readonly message: AssistantMessage
   readonly usage?: Usage
-  readonly finishReason?: FinishReasonDetails
+  readonly finish?: FinishDetails
   readonly textParts: Readonly<Record<string, ContentAssembly>>
   readonly reasoningParts: Readonly<Record<string, ContentAssembly>>
   readonly toolInputs: Readonly<Record<string, ToolInputAssembly>>
@@ -493,115 +461,94 @@ const emptyResponseState = (): ResponseState => ({
   toolInputs: {},
 })
 
-const appendEvent = (state: ResponseState, event: LLMEvent): ResponseState => {
-  const events = [...state.events, event]
-  if (LLMEvent.is.finish(event)) {
+const finishDetails = (event: FinishDetails): FinishDetails => ({
+  reason: event.reason,
+  ...(event.detail === undefined ? {} : { detail: event.detail }),
+  ...(event.raw === undefined ? {} : { raw: event.raw }),
+})
+
+const appendEvent = (state: ResponseState, event: StreamEvent): ResponseState => {
+  state.events.push(event)
+  if (event.type === "finish") {
     return {
       ...state,
-      events,
       usage: event.usage ?? state.usage,
-      finishReason: event.reason,
-    }
-  }
-  if (LLMEvent.is.providerError(event)) {
-    return {
-      ...state,
-      events,
-      finishReason: state.finishReason ?? { normalized: "error" },
+      finish: finishDetails(event),
     }
   }
   return {
     ...state,
-    events,
     usage: "usage" in event && event.usage !== undefined ? event.usage : state.usage,
   }
 }
 
-const textContent = (text: string, providerMetadata: ProviderMetadata | undefined): ContentPart =>
-  providerMetadata === undefined ? { type: "text", text } : { type: "text", text, providerMetadata }
+type ContentKind = "text" | "reasoning"
+type AssistantPart = AssistantMessage["content"][number]
 
-const reasoningContent = (text: string, providerMetadata: ProviderMetadata | undefined): ContentPart =>
-  providerMetadata === undefined ? { type: "reasoning", text } : { type: "reasoning", text, providerMetadata }
+const contentPart = (type: ContentKind, text: string, native: NativeMetadata | undefined): AssistantPart =>
+  native === undefined ? { type, text } : { type, text, native }
 
-const contentWith = (state: ResponseState, content: ReadonlyArray<ContentPart>): ResponseState => ({
+const contentWith = (state: ResponseState, content: ReadonlyArray<AssistantPart>): ResponseState => ({
   ...state,
   message: Message.assistant(content),
 })
 
-const appendContent = (state: ResponseState, part: ContentPart) => contentWith(state, [...state.message.content, part])
+const appendContent = (state: ResponseState, part: AssistantPart) =>
+  contentWith(state, [...state.message.content, part])
 
-const replaceContent = (state: ResponseState, index: number, part: ContentPart) =>
+const replaceContent = (state: ResponseState, index: number, part: AssistantPart) =>
   contentWith(
     state,
     state.message.content.map((item, itemIndex) => (itemIndex === index ? part : item)),
   )
 
-const ensureText = (state: ResponseState, id: string, providerMetadata?: ProviderMetadata): ResponseState => {
-  if (state.textParts[id]) return state
-  return {
-    ...appendContent(state, textContent("", providerMetadata)),
-    textParts: {
-      ...state.textParts,
-      [id]: { contentIndex: state.message.content.length, text: "", providerMetadata },
-    },
-  }
+const contentParts = (state: ResponseState, type: ContentKind) =>
+  type === "text" ? state.textParts : state.reasoningParts
+
+const withContentParts = (
+  state: ResponseState,
+  type: ContentKind,
+  parts: Readonly<Record<string, ContentAssembly>>,
+): ResponseState => (type === "text" ? { ...state, textParts: parts } : { ...state, reasoningParts: parts })
+
+const ensureContent = (state: ResponseState, type: ContentKind, id: string, native?: NativeMetadata): ResponseState => {
+  const parts = contentParts(state, type)
+  if (parts[id]) return state
+  return withContentParts(appendContent(state, contentPart(type, "", native)), type, {
+    ...parts,
+    [id]: { contentIndex: state.message.content.length, text: "", native },
+  })
 }
 
-const reduceTextDelta = (state: ResponseState, event: TextDelta): ResponseState => {
-  const started = ensureText(state, event.id, event.providerMetadata)
-  const current = started.textParts[event.id]
+const reduceContentDelta = (
+  state: ResponseState,
+  type: ContentKind,
+  event: TextDelta | ReasoningDelta,
+): ResponseState => {
+  const started = ensureContent(state, type, event.id, event.native)
+  const parts = contentParts(started, type)
+  const current = parts[event.id]
   if (!current) return started
   const text = current.text + event.text
-  const providerMetadata = event.providerMetadata ?? current.providerMetadata
-  return {
-    ...replaceContent(started, current.contentIndex, textContent(text, providerMetadata)),
-    textParts: { ...started.textParts, [event.id]: { ...current, text, providerMetadata } },
-  }
+  const native = event.native ?? current.native
+  return withContentParts(replaceContent(started, current.contentIndex, contentPart(type, text, native)), type, {
+    ...parts,
+    [event.id]: { ...current, text, native },
+  })
 }
 
-const reduceTextEnd = (state: ResponseState, event: TextEnd): ResponseState => {
-  const current = state.textParts[event.id]
-  if (!current) return state
-  const text = event.text ?? current.text
-  const providerMetadata = event.providerMetadata ?? current.providerMetadata
-  return {
-    ...replaceContent(state, current.contentIndex, textContent(text, providerMetadata)),
-    textParts: { ...state.textParts, [event.id]: { ...current, text, providerMetadata } },
-  }
-}
-
-const ensureReasoning = (state: ResponseState, id: string, providerMetadata?: ProviderMetadata): ResponseState => {
-  if (state.reasoningParts[id]) return state
-  return {
-    ...appendContent(state, reasoningContent("", providerMetadata)),
-    reasoningParts: {
-      ...state.reasoningParts,
-      [id]: { contentIndex: state.message.content.length, text: "", providerMetadata },
-    },
-  }
-}
-
-const reduceReasoningDelta = (state: ResponseState, event: ReasoningDelta): ResponseState => {
-  const started = ensureReasoning(state, event.id, event.providerMetadata)
-  const current = started.reasoningParts[event.id]
+const reduceContentEnd = (state: ResponseState, type: ContentKind, event: TextEnd | ReasoningEnd): ResponseState => {
+  // An end that carries the final text still counts when no start or delta came before it.
+  const started = event.text === undefined ? state : ensureContent(state, type, event.id, event.native)
+  const parts = contentParts(started, type)
+  const current = parts[event.id]
   if (!current) return started
-  const text = current.text + event.text
-  const providerMetadata = event.providerMetadata ?? current.providerMetadata
-  return {
-    ...replaceContent(started, current.contentIndex, reasoningContent(text, providerMetadata)),
-    reasoningParts: { ...started.reasoningParts, [event.id]: { ...current, text, providerMetadata } },
-  }
-}
-
-const reduceReasoningEnd = (state: ResponseState, event: ReasoningEnd): ResponseState => {
-  const current = state.reasoningParts[event.id]
-  if (!current) return state
   const text = event.text ?? current.text
-  const providerMetadata = event.providerMetadata ?? current.providerMetadata
-  return {
-    ...replaceContent(state, current.contentIndex, reasoningContent(text, providerMetadata)),
-    reasoningParts: { ...state.reasoningParts, [event.id]: { ...current, text, providerMetadata } },
-  }
+  const native = event.native ?? current.native
+  return withContentParts(replaceContent(started, current.contentIndex, contentPart(type, text, native)), type, {
+    ...parts,
+    [event.id]: { ...current, text, native },
+  })
 }
 
 const reduceToolInputStart = (state: ResponseState, event: ToolInputStart): ResponseState => ({
@@ -612,7 +559,7 @@ const reduceToolInputStart = (state: ResponseState, event: ToolInputStart): Resp
       name: event.name,
       namespace: event.namespace,
       text: "",
-      providerMetadata: event.providerMetadata,
+      native: event.native,
     },
   },
 })
@@ -635,30 +582,30 @@ const reduceToolInputEnd = (state: ResponseState, event: ToolInputEnd): Response
         ...current,
         name: event.name,
         namespace: event.namespace,
-        providerMetadata: event.providerMetadata ?? current.providerMetadata,
+        native: event.native ?? current.native,
       },
     },
   }
 }
 
-const toolCallContent = (event: ToolCall): ContentPart =>
+const toolCallContent = (event: ToolCall): AssistantPart =>
   ToolCallPart.make({
     id: event.id,
     name: event.name,
     namespace: event.namespace,
     input: event.input,
     ...(event.providerExecuted === undefined ? {} : { providerExecuted: event.providerExecuted }),
-    ...(event.providerMetadata === undefined ? {} : { providerMetadata: event.providerMetadata }),
+    ...(event.native === undefined ? {} : { native: event.native }),
   })
 
-const toolResultContent = (event: ToolResult): ContentPart =>
+const toolResultContent = (event: ToolResult): AssistantPart =>
   ToolResultPart.make({
     id: event.id,
     name: event.name,
     namespace: event.namespace,
     result: event.result,
     ...(event.providerExecuted === undefined ? {} : { providerExecuted: event.providerExecuted }),
-    ...(event.providerMetadata === undefined ? {} : { providerMetadata: event.providerMetadata }),
+    ...(event.native === undefined ? {} : { native: event.native }),
   })
 
 const reduceToolCall = (state: ResponseState, event: ToolCall): ResponseState => {
@@ -666,24 +613,24 @@ const reduceToolCall = (state: ResponseState, event: ToolCall): ResponseState =>
   return { ...appendContent(state, toolCallContent(event)), toolInputs }
 }
 
-const reduceResponseState = (state: ResponseState, event: LLMEvent): ResponseState => {
+const reduceResponseState = (state: ResponseState, event: StreamEvent): ResponseState => {
   if (event.type === "raw") return state
   const next = appendEvent(state, event)
   switch (event.type) {
     case "compaction":
       return appendContent(next, event)
     case "text-start":
-      return ensureText(next, event.id, event.providerMetadata)
+      return ensureContent(next, "text", event.id, event.native)
     case "text-delta":
-      return reduceTextDelta(next, event)
+      return reduceContentDelta(next, "text", event)
     case "text-end":
-      return reduceTextEnd(next, event)
+      return reduceContentEnd(next, "text", event)
     case "reasoning-start":
-      return ensureReasoning(next, event.id, event.providerMetadata)
+      return ensureContent(next, "reasoning", event.id, event.native)
     case "reasoning-delta":
-      return reduceReasoningDelta(next, event)
+      return reduceContentDelta(next, "reasoning", event)
     case "reasoning-end":
-      return reduceReasoningEnd(next, event)
+      return reduceContentEnd(next, "reasoning", event)
     case "tool-input-start":
       return reduceToolInputStart(next, event)
     case "tool-input-delta":
@@ -701,20 +648,29 @@ const reduceResponseState = (state: ResponseState, event: LLMEvent): ResponseSta
     case "media":
       return appendContent(
         next,
-        event.providerMetadata === undefined
+        event.native === undefined
           ? { type: "media", media: event.media }
-          : { type: "media", media: event.media, providerMetadata: event.providerMetadata },
+          : { type: "media", media: event.media, native: event.native },
       )
     default:
       return next
   }
 }
 
-export class LLMResponse extends Schema.Class<LLMResponse>("LLM.Response")({
-  message: Message,
-  events: Schema.Array(LLMEvent),
+/** The result of one model call: its assistant message, its usage, and why it stopped. */
+export interface TextResponse {
+  readonly message: AssistantMessage
+  readonly usage?: Usage
+  readonly finish: FinishDetails
+}
+
+/** One call's folded output and the events it came from. Internal: `generate` returns a `TextResponse`. */
+export class LLMResponse extends Schema.Class<LLMResponse>("AI.Response")({
+  message: AssistantMessage,
+  // Events are already typed by the fold; parsing them again would read every tool-input-delta's lazy input.
+  events: Schema.Array(Schema.declare((u): u is StreamEvent => typeof u === "object" && u !== null)),
   usage: Schema.optional(Usage),
-  finishReason: FinishReasonDetails,
+  finish: FinishDetails,
 }) {
   /** Concatenated assistant text; each fragment's `text-end` value replaces its accumulated deltas when present. */
   get text() {
@@ -728,39 +684,54 @@ export class LLMResponse extends Schema.Class<LLMResponse>("LLM.Response")({
 
   /** Completed tool calls emitted by the provider. */
   get toolCalls() {
-    return this.events.filter(LLMEvent.is.toolCall)
+    return this.events.filter((event) => event.type === "tool-call")
   }
 }
 
-export namespace LLMResponse {
+/**
+ * Internal fold that assembles one provider attempt. Not exported from the package.
+ * A state has a single owner: `reduce` appends to the events buffer in place, so earlier states must not be reused.
+ */
+export namespace ResponseFold {
   export type State = ResponseState
-  export type Output = LLMResponse | { readonly events: ReadonlyArray<LLMEvent>; readonly usage?: Usage }
 
-  /** Initial reducer state for assembling one provider attempt. */
+  /** The finish details of a `finish` or `step-finish` event, without the event's other fields. */
+  export const finish = finishDetails
+
+  /** Initial state with a fresh events buffer. */
   export const empty = emptyResponseState
 
-  /** Purely fold one provider-neutral event into the attempt assembly state. */
+  /** Fold one provider-neutral event into the state. */
   export const reduce = reduceResponseState
 
-  /** Return a completed response only after a terminal finish or provider error. */
+  /** Return a completed response only after the terminal finish. The response gets its own copy of the events. */
   export const complete = (state: State): LLMResponse | undefined =>
-    state.finishReason === undefined
+    state.finish === undefined
       ? undefined
       : new LLMResponse({
           message: state.message,
           events: [...state.events],
           usage: state.usage,
-          finishReason: state.finishReason,
+          finish: state.finish,
         })
 
-  /** Convenience reducer for callers that already have a collected event list. */
-  export const fromEvents = (events: ReadonlyArray<LLMEvent>) => complete(events.reduce(reduce, empty()))
+  /** The `TextResponse` for a call, as `generate` returns it. */
+  export const result = (message: AssistantMessage, usage: Usage | undefined, finish: FinishDetails): TextResponse =>
+    usage === undefined ? { message, finish } : { message, usage, finish }
 
   /** Output that arrived before a failure, or `undefined` if only `step-start` did; an unfinished response reports `error`. */
   export const partial = (state: State) =>
-    state.events.every(LLMEvent.is.stepStart)
+    state.events.every((event) => event.type === "step-start")
       ? undefined
-      : complete({ ...state, finishReason: state.finishReason ?? { normalized: "error" } })
+      : result(state.message, state.usage, state.finish ?? { reason: "error" })
+}
+
+export namespace LLMResponse {
+  export type Output = LLMResponse | { readonly events: ReadonlyArray<StreamEvent>; readonly usage?: Usage }
+
+  /** Assemble a response from a collected event list, or `undefined` if it has no terminal finish. */
+  export const fromEvents = (events: ReadonlyArray<StreamEvent>) =>
+    ResponseFold.complete(events.reduce(ResponseFold.reduce, ResponseFold.empty()))
 
   /** Concatenate assistant text from a response or collected event list. */
   export const text = (response: Output) => responseText(response.events)
@@ -769,7 +740,7 @@ export namespace LLMResponse {
   export const usage = (response: Output) => response.usage ?? responseUsage(response.events)
 
   /** Return completed tool calls from a response or collected event list. */
-  export const toolCalls = (response: Output) => response.events.filter(LLMEvent.is.toolCall)
+  export const toolCalls = (response: Output) => response.events.filter((event) => event.type === "tool-call")
 
   /** Concatenate reasoning text from a response or collected event list. */
   export const reasoning = (response: Output) => responseReasoning(response.events)

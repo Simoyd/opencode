@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import { Effect } from "effect"
+import { ModelsDev } from "@opencode/core/models-dev"
 import { Provider } from "@opencode/core/provider"
 
 describe("Provider", () => {
@@ -25,12 +26,59 @@ describe("Provider", () => {
     }
   })
 
+  test("loads every @opencode/ai entrypoint the bundled models.dev snapshot names", async () => {
+    const manifest = await Bun.file(path.join(import.meta.dir, "../../ai/package.json")).json()
+    const snapshot: Record<
+      string,
+      { models?: Record<string, { api?: Record<string, { sdk?: { opencodeai?: string } }> }> }
+    > = await Bun.file(path.join(import.meta.dir, "../src/models-dev/snapshot.txt")).json()
+    const specifiers = new Set(
+      Object.values(snapshot)
+        .flatMap((provider) => Object.values(provider.models ?? {}))
+        // A transcription model's `transcriptions` API names the entrypoint its caller loads, not a Provider package.
+        .flatMap((model) =>
+          Object.entries(model.api ?? {}).flatMap(([name, api]) => (name === "transcriptions" ? [] : [api])),
+        )
+        .map((api) => api.sdk?.opencodeai)
+        .filter((specifier): specifier is string => specifier?.startsWith("@opencode/ai/") === true),
+    )
+    // `@opencode/ai` exports no protocol entrypoints, so Core skips the APIs that name them.
+    const protocolOnly = new Set(["@opencode/ai/protocols/openai-decisions"])
+
+    expect(
+      [...specifiers].filter(
+        (specifier) =>
+          !protocolOnly.has(specifier) && !(`.${specifier.slice("@opencode/ai".length)}` in manifest.exports),
+      ),
+    ).toEqual([])
+    expect([...specifiers].filter((specifier) => !Provider.builtinPackages.has(specifier)).toSorted()).toEqual(
+      [...protocolOnly].filter((specifier) => specifiers.has(specifier)),
+    )
+  })
+
   test("keeps loading the hyphenated provider paths existing configs reference", async () => {
     for (const name of ["google-vertex-messages", "openai-compatible-responses"]) {
       const specifier = `@opencode/ai/providers/${name}`
       expect(Provider.builtinPackages.has(specifier)).toBe(true)
       const loaded = await Effect.runPromise(Provider.loadPackage(specifier))
       expect(loaded.model).toBeFunction()
+    }
+  })
+
+  test("lets either SAP AI Core package build its own URL instead of using the catalog template", async () => {
+    const catalog = await Bun.file(path.join(import.meta.dir, "plugin/fixtures/models-dev-reasoning.json")).text()
+    const snapshots = await Effect.runPromise(ModelsDev.decodeSnapshot(catalog))
+    const sap = snapshots.find((item) => item.info.id === "sap-ai-core")
+    if (!sap) throw new Error("Missing SAP AI Core catalog entry")
+    expect(sap.info.settings?.baseURL).toBeUndefined()
+    for (const [id, packageName] of [
+      ["gemini-2.5-flash", "@jerome-benoit/sap-ai-provider-v2"],
+      ["amazon--nova-lite", "@jerome-benoit/sap-ai-provider"],
+    ]) {
+      const model = sap.models.find((item) => item.id === id)
+      if (!model) throw new Error(`Missing SAP AI Core model ${id}`)
+      expect(model.package ?? sap.info.package).toBe(Provider.aisdk(packageName))
+      expect(model.settings?.baseURL).toBeUndefined()
     }
   })
 

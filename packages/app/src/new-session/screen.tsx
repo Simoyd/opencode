@@ -6,7 +6,7 @@ import { useSearchParams } from "@solidjs/router"
 import { createEffect, createMemo, createResource, on, untrack } from "solid-js"
 import { createComposerModel } from "@/composer/model"
 import { useComposerCommands } from "@/composer/commands"
-import { createNewSessionComposerAdapter } from "./composer-adapter"
+import { createNewSessionComposerAdapter, createNewSessionStartStore } from "./composer-adapter"
 import { NewSessionView } from "./view"
 import { createNewSessionWorkspaceController } from "./workspace/controller"
 import { useNewSessionCommands } from "./commands"
@@ -33,14 +33,22 @@ export default function NewSessionPage(props: { draftId: string }) {
     },
   })
 
-  const mcp = createDraftMcpControls({ draftID: props.draftId, worktree: workspace.selection.value })
+  const start = tabs.state(tabs.draft(props.draftId), "new-session-start", createNewSessionStartStore)
+
+  const mcp = createDraftMcpControls({
+    draftID: props.draftId,
+    worktree: workspace.selection.value,
+    preparing: () => start.view().preparingMcp,
+  })
 
   const composer = createNewSessionComposerAdapter({
     draftID: props.draftId,
     worktree: workspace.selection.value,
+    root: workspace.project.root,
     branch: workspace.bar.branch,
     submitted: workspace.selection.remember,
     mcp,
+    start,
   })
 
   const model = createComposerModel(composer.adapter)
@@ -60,15 +68,28 @@ export default function NewSessionPage(props: { draftId: string }) {
       cycle: workspace.selection.cycle,
     },
   })
-  // Focus once the draft loads. restoreFocus reads the stored cursor, so tracking it here would reapply
+  // Focus once the draft loads. focusDraft reads the stored cursor, so tracking it here would reapply
   // a stale cursor a frame after every key-up and yank the caret from a key pressed in that frame.
   createEffect(
     on(composer.ready, (ready) => {
       if (!ready) return
 
       // Search projects opened this draft; the picker returns focus to the composer when it closes.
-      if (layout.draft.projectSearch.take()) location()
-      else model.restoreFocus()
+      if (layout.draft.projectSearch.take(props.draftId)) {
+        location()
+
+        return
+      }
+
+      const selection = tabs.takeDraftSelection(props.draftId)
+
+      if (selection) {
+        model.focusDraft(selection.start, selection.end)
+
+        return
+      }
+
+      model.focusDraft()
     }),
   )
   createEffect(() => {

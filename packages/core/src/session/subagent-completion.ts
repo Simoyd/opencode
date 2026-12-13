@@ -1,14 +1,33 @@
 export * as SubagentCompletion from "./subagent-completion.js"
 
 import { Effect } from "effect"
+import { BackgroundResult } from "./background-result.js"
 import type { Job } from "../job.js"
-import type { Session } from "../session.js"
+import type { SessionBackground } from "./background.js"
 import { SessionMessage } from "./message.js"
+import type { SessionSchema } from "./schema.js"
+import type { SessionStore } from "./store.js"
 
 export const NO_TEXT = "Subagent completed without a text response."
 
 export const compactedText = (sessionID: string, summary: string) =>
   `<subagent sessionID="${sessionID}" state="compacted">\nTask unfinished: the subagent stopped after compaction.\n\n${summary}\n</subagent>`
+
+export type RunningBackgroundItem = SessionBackground.OutstandingItem
+
+/** A Session handle narrow enough for both Session.Service and SessionExecution to deliver a report. */
+export interface SyntheticSession<E = never> {
+  readonly subagent?: SessionStore.Interface["subagent"]
+  readonly compacted?: SessionStore.Interface["compacted"]
+  readonly synthetic: (input: {
+    readonly id?: SessionMessage.ID
+    readonly sessionID: SessionSchema.ID
+    readonly text: string
+    readonly description?: string
+    readonly metadata?: SessionSchema.Metadata
+    readonly resume?: boolean
+  }) => Effect.Effect<unknown, E>
+}
 
 export function text(message: SessionMessage.Info | undefined) {
   if (message?.type !== "assistant") return NO_TEXT
@@ -21,39 +40,119 @@ export function text(message: SessionMessage.Info | undefined) {
   )
 }
 
-export const deliver = Effect.fnUntraced(function* (
-  sessions: Pick<Session.Interface, "synthetic" | "subagent" | "compacted">,
+/** `value` on one line, with runs of whitespace collapsed. */
+export const clean = (value: string) => value.replace(/\s+/g, " ").trim()
+
+/** `value` cut to at most `max` characters, ending with an ellipsis when cut, never splitting a surrogate pair. */
+export const truncate = (value: string, max: number) => {
+  const chars = Array.from(value)
+  return chars.length <= max ? value : `${chars.slice(0, max - 1).join("")}…`
+}
+
+const STILL_RUNNING = "\n\nBackground work still running:\n"
+
+export function formatBody(
+  body: string,
+  childSessionID: SessionSchema.ID,
+  background?: ReadonlyArray<RunningBackgroundItem>,
+): string {
+  if (!background || background.length === 0) return body
+  return `${body}${STILL_RUNNING}${background.map((item) => line(item, childSessionID)).join("\n")}`
+}
+
+/** One running background item as a list line, naming the session it runs in when that is not `owner`. */
+export function line(item: RunningBackgroundItem, owner: SessionSchema.ID) {
+  const location = item.sessionID !== owner ? `, in ${item.sessionID}` : ""
+  if (item.kind === "codemode") return `- Code Mode script (${item.jobID}${location})`
+  if (item.kind === "shell") return `- shell (${item.shellID}${location}): ${clean(item.command)}`
+  if (item.kind === "image") return `- image (${item.model}${location}): ${item.path}`
+  if (item.kind === "video") return `- video (${item.path}${location})`
+  return `- subagent (${item.agent}, sessionID: ${item.childSessionID}): ${clean(item.description)}`
+}
+
+export const deliver = Effect.fnUntraced(function* <E>(
+  sessions: SyntheticSession<E>,
   jobs: Pick<Job.Interface, "completeBackground">,
   input: Pick<Job.Info, "status" | "taskStatus" | "output" | "error" | "notificationID"> & {
     recovery: Extract<Job.Recovery, { kind: "subagent" }>
-    resume?: boolean
+    readonly resume?: boolean
   },
 ) {
-  if (input.status === "running") return
+  if (input.status === "running") return false
   const recovery = input.recovery
   const origin = recovery.experimental?.subagent
-  const receipt = origin ? yield* sessions.subagent(origin.parentSessionID, origin.parentMessageID, origin.toolCallID) : undefined
-  const compacted = origin ? receipt?.status === "compacted" ? receipt.output : undefined
-    : input.status !== "completed" ? undefined
-      : input.taskStatus === "compacted" ? input.output : yield* sessions.compacted(recovery.childSessionID)
-  // Joined jobs may span several admitted follow-ups. Their cached output is not a per-invocation result.
-  const status = compacted !== undefined ? "compacted" : origin ? receipt?.status === "completed" ? "completed"
-    : receipt?.status === "interrupted" || receipt?.status === "superseded" || (receipt && input.status === "cancelled") ? "cancelled" : "error" : input.status
-  const text =
-    status === "compacted" ? `Task unfinished: the subagent stopped after compaction.\n\n${compacted}` : status === "completed"
-      ? ((origin ? receipt?.output : input.output) ?? NO_TEXT)
-      : status === "error"
-        ? (input.error ?? "Subagent failed")
-        : receipt?.status === "superseded" ? "Subagent invocation superseded by a follow-up." : "Subagent cancelled"
+  const receipt =
+    origin && sessions.subagent
+      ? yield* sessions.subagent(origin.parentSessionID, origin.parentMessageID, origin.toolCallID)
+      : undefined
+  // A busy-period result is not an invocation receipt. Never attribute another prompt's
+  // answer to this call, or declare a still-pending/running invocation complete.
+  if (
+    origin &&
+    (!receipt ||
+      receipt.origin.promptID !== origin.promptID ||
+      receipt.status === "pending" ||
+      receipt.status === "running")
+  )
+    return false
+  const compacted = origin
+    ? receipt?.status === "compacted"
+      ? (receipt.output ?? NO_TEXT)
+      : undefined
+    : input.taskStatus === "compacted"
+      ? (input.output ?? NO_TEXT)
+      : input.status === "completed" && sessions.compacted
+        ? yield* sessions.compacted(recovery.childSessionID)
+        : undefined
+  const status =
+    compacted !== undefined
+      ? "compacted"
+      : origin
+        ? receipt?.status === "completed"
+          ? "completed"
+          : receipt?.status === "superseded" || receipt?.status === "interrupted"
+            ? "cancelled"
+            : "error"
+        : input.status
+  const body =
+    status === "compacted"
+      ? `Task unfinished: the subagent stopped after compaction.\n\n${compacted}`
+      : status === "completed"
+        ? ((origin ? receipt?.output : input.output) ?? NO_TEXT)
+        : status === "error"
+          ? (input.error ?? "Subagent failed")
+          : receipt?.status === "superseded"
+            ? "Subagent invocation superseded by a follow-up."
+            : (input.output ?? input.error ?? "Subagent cancelled")
+  // Older rows lack the snapshot. Replay their recorded job status and preserve the full report body.
+  const state = status === "completed" && recovery.outstanding?.length ? "running" : status
+  const formatted = formatBody(body, recovery.childSessionID, recovery.outstanding)
   yield* sessions.synthetic({
-    ...(origin ? { id: SessionMessage.ID.make(`${origin.promptID}_completion`) }
-      : input.notificationID ? { id: input.notificationID } : {}),
+    ...(origin
+      ? { id: SessionMessage.ID.make(`${origin.promptID}_completion`) }
+      : input.notificationID
+        ? { id: input.notificationID }
+        : {}),
     sessionID: recovery.parentSessionID,
     ...(input.resume === false ? { resume: false } : {}),
     description: recovery.description,
-    text: `<subagent sessionID="${recovery.childSessionID}" state="${status}" description="${recovery.description}">\n${text}\n</subagent>`,
-    metadata: { source: "subagent", childID: recovery.childSessionID, agent: recovery.agent, state: status,
-      ...(recovery.experimental ? { experimental: recovery.experimental } : {}) },
+    text: BackgroundResult.render(
+      `kind="subagent" sessionID="${recovery.childSessionID}" state="${state}" description="${recovery.description}"`,
+      formatted,
+    ),
+    metadata: {
+      source: "subagent",
+      childID: recovery.childSessionID,
+      agent: recovery.agent,
+      state,
+      ...(recovery.experimental ? { experimental: recovery.experimental } : {}),
+    },
   })
-  if (input.notificationID) yield* jobs.completeBackground(input.notificationID, origin?.promptID)
+  if (input.notificationID)
+    yield* jobs.completeBackground(
+      input.notificationID,
+      input.resume === false ? undefined : recovery.parentSessionID,
+      origin?.promptID,
+    )
+  return true
 })

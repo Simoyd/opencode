@@ -8,6 +8,7 @@ import type { Permission } from "@opencode/schema/permission"
 import { Event } from "@opencode/schema/event"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Bus } from "../bus.js"
+import { CodeModeAgents } from "../codemode/agents.js"
 import { Database } from "../database/database.js"
 import { Instance } from "../instance/service.js"
 import { ShellResult } from "../shell/result.js"
@@ -15,17 +16,19 @@ import type { Skill } from "../skill.js"
 import {
   BusyError,
   ContextInputError,
+  ClosedError,
   CompactionConflictError,
   InboxConflictError,
   NotFoundError,
   PromptConflictError,
-  SyntheticConflictError,
+  ShellStartError,
 } from "./error.js"
 import { SessionEvent } from "./event.js"
 import { SessionExecution } from "./execution.js"
 import { SessionInbox } from "./inbox.js"
 import { SessionMessage } from "./message.js"
 import { SessionPrompt } from "./prompt.js"
+import { CodeModeRepl } from "../codemode/repl.js"
 import { SessionRevert } from "./revert.js"
 import { SessionShell } from "./shell.js"
 import { SessionSkill } from "./skill.js"
@@ -34,6 +37,7 @@ import { SessionStore } from "./store.js"
 import { SessionContextInput } from "./context-input.js"
 import type { Staged, Visible } from "@opencode/schema/session-context-input"
 import { SessionMessageTable } from "./sql.js"
+import { SessionSynthetic } from "./synthetic.js"
 
 type PromptRequest = SessionPrompt.Input & {
   id?: SessionMessage.ID
@@ -49,6 +53,7 @@ type PromptRequest = SessionPrompt.Input & {
 export const make = Effect.fn("Session.make")(function* () {
   const bus = yield* Bus.Service
   const database = yield* Database.Service
+  const repl = yield* CodeModeRepl.Service
   const store = yield* SessionStore.Service
   const instances = yield* Instance.Service
   const execution = yield* SessionExecution.Service
@@ -61,6 +66,10 @@ export const make = Effect.fn("Session.make")(function* () {
     if (!session) return yield* new NotFoundError({ sessionID })
     return session
   })
+  const requireOpen = (session: SessionSchema.Info) =>
+    CodeModeAgents.isClosedWorker(session.id, session.metadata) || CodeModeAgents.isStopping(session.id)
+      ? Effect.fail(new ClosedError({ sessionID: session.id }))
+      : Effect.void
   const message = Effect.fn("Session.message")(function* (sessionID: SessionSchema.ID, messageID: SessionMessage.ID) {
     const stored = yield* store.message(messageID)
     return stored?.sessionID === sessionID ? stored.message : undefined
@@ -108,6 +117,11 @@ export const make = Effect.fn("Session.make")(function* () {
     input: { agent: Agent.ID },
   ) {
     const session = yield* get(sessionID)
+    // Without a stored agent the Session runs as its Location's default, which its last step records.
+    const current =
+      session.agent ??
+      (yield* store.lastAssistantAfter({ sessionID }).pipe(Effect.orElseSucceed(() => undefined)))?.agent
+    if (current === input.agent) return
     yield* bus.publish(SessionEvent.AgentSelected, { sessionID, agent: input.agent, previous: session.agent })
   })
   const switchModel = Effect.fn("Session.switchModel")(function* (
@@ -149,43 +163,74 @@ export const make = Effect.fn("Session.make")(function* () {
     return yield* SessionContextInput.read(database.db, sessionID)
   })
   const stageContext = Effect.fn("Session.stageContext")((sessionID: SessionSchema.ID, item: Staged) =>
-    SessionInbox.serialized(sessionID, Effect.gen(function* () {
-      yield* get(sessionID)
-      if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
-      const items = [...(yield* SessionContextInput.pending(database.db, sessionID)).filter((entry) => entry.id !== item.id), item]
-      if (!item.id.trim() || !item.text.trim() || item.id.length > 4096 || item.text.length > 512 * 1024
-        || (item.label?.length ?? 0) > 4096 || Buffer.byteLength(JSON.stringify(items), "utf8") > 512 * 1024)
-        return yield* new ContextInputError()
-      yield* bus.publish(SessionEvent.ContextStaged, { sessionID, item })
-      return yield* SessionContextInput.read(database.db, sessionID)
-    }).pipe(Effect.uninterruptible)))
+    admission.serialized(
+      sessionID,
+      Effect.gen(function* () {
+        yield* get(sessionID)
+        if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
+        const items = [
+          ...(yield* SessionContextInput.pending(database.db, sessionID)).filter((entry) => entry.id !== item.id),
+          item,
+        ]
+        if (
+          !item.id.trim() ||
+          !item.text.trim() ||
+          item.id.length > 4096 ||
+          item.text.length > 512 * 1024 ||
+          (item.label?.length ?? 0) > 4096 ||
+          Buffer.byteLength(JSON.stringify(items), "utf8") > 512 * 1024
+        )
+          return yield* new ContextInputError()
+        yield* bus.publish(SessionEvent.ContextStaged, { sessionID, item })
+        return yield* SessionContextInput.read(database.db, sessionID)
+      }).pipe(Effect.uninterruptible),
+    ),
+  )
   const clearContext = Effect.fn("Session.clearContext")((sessionID: SessionSchema.ID, id?: string) =>
-    SessionInbox.serialized(sessionID, Effect.gen(function* () {
-      yield* get(sessionID)
-      yield* bus.publish(SessionEvent.ContextCleared, { sessionID, id })
-      return yield* SessionContextInput.read(database.db, sessionID)
-    }).pipe(Effect.uninterruptible)))
+    admission.serialized(
+      sessionID,
+      Effect.gen(function* () {
+        yield* get(sessionID)
+        yield* bus.publish(SessionEvent.ContextCleared, { sessionID, id })
+        return yield* SessionContextInput.read(database.db, sessionID)
+      }).pipe(Effect.uninterruptible),
+    ),
+  )
   const visibleContext = Effect.fn("Session.visibleContext")((sessionID: SessionSchema.ID, input: Visible) =>
-    SessionInbox.serialized(sessionID, Effect.gen(function* () {
-      const session = yield* get(sessionID)
-      if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
-      if (!input.text.trim()) return yield* new ContextInputError()
-      // Visible context must not change an in-flight request, consume staged input, or wake an idle runner.
-      const existing = yield* store.message(input.id)
-      if (existing) {
-        if (existing.sessionID !== sessionID || existing.message.type !== "user")
+    admission.serialized(
+      sessionID,
+      Effect.gen(function* () {
+        const session = yield* get(sessionID)
+        if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
+        if (!input.text.trim()) return yield* new ContextInputError()
+        // Visible context must not change an in-flight request, consume staged input, or wake an idle runner.
+        const existing = yield* store.message(input.id)
+        if (existing) {
+          if (existing.sessionID !== sessionID || existing.message.type !== "user")
+            return yield* new PromptConflictError({ sessionID, messageID: input.id })
+          const row = yield* database.db
+            .select({ seq: SessionMessageTable.seq })
+            .from(SessionMessageTable)
+            .where(eq(SessionMessageTable.id, input.id))
+            .get()
+            .pipe(Effect.orDie)
+          return { seq: row!.seq, message: existing.message }
+        }
+        if (yield* SessionInbox.find(database.db, input.id))
           return yield* new PromptConflictError({ sessionID, messageID: input.id })
-        const row = yield* database.db.select({ seq: SessionMessageTable.seq }).from(SessionMessageTable)
-          .where(eq(SessionMessageTable.id, input.id)).get().pipe(Effect.orDie)
-        return { seq: row!.seq, message: existing.message }
-      }
-      if (yield* SessionInbox.find(database.db, input.id))
-        return yield* new PromptConflictError({ sessionID, messageID: input.id })
-      if (session.revert) yield* SessionRevert.commit(bus, session)
-      const event = yield* bus.publish(SessionEvent.VisibleContextAppended, { sessionID, ...input })
-      return { seq: event.durable.seq, message: SessionMessage.User.make({ ...input, type: "user",
-        time: { created: DateTime.makeUnsafe(event.created) } }) }
-    }).pipe(Effect.uninterruptible)))
+        if (session.revert) yield* SessionRevert.commit(bus, session)
+        const event = yield* bus.publish(SessionEvent.VisibleContextAppended, { sessionID, ...input })
+        return {
+          seq: event.durable.seq,
+          message: SessionMessage.User.make({
+            ...input,
+            type: "user",
+            time: { created: DateTime.makeUnsafe(event.created) },
+          }),
+        }
+      }).pipe(Effect.uninterruptible),
+    ),
+  )
   const cancelInbox = Effect.fn("Session.cancelInbox")(
     (sessionID: SessionSchema.ID, inboxID: SessionMessage.ID) => mutatePending(sessionID, inboxID, admission.cancel),
     Effect.uninterruptible,
@@ -201,49 +246,62 @@ export const make = Effect.fn("Session.make")(function* () {
     (sessionID: SessionSchema.ID, inboxID: SessionMessage.ID) => mutatePending(sessionID, inboxID, admission.queue),
     Effect.uninterruptible,
   )
-  const prompt = Effect.fn("Session.prompt")((sessionID: SessionSchema.ID, input: PromptRequest) =>
-    Effect.uninterruptibleMask((restore) =>
-      Effect.gen(function* () {
-        const session = yield* get(sessionID)
-        const messageID = input.id ?? SessionMessage.ID.create()
-        const admitted = yield* SessionInbox.serialized(sessionID, Effect.gen(function* () {
-          const existing = yield* admission.reconcile({
-            id: messageID,
-            sessionID: session.id,
-            type: "user",
-            delivery: input.delivery ?? "steer",
-          })
-          if (existing) return existing
-          // Preparation, the staged revert commit and admission share one acquisition of the session's location
-          // services, so projections see its config whoever called prompt.
-          return yield* Effect.gen(function* () {
-            const item = yield* restore(SessionPrompt.prepare({ session, messageID, input }))
-            // Commit a staged revert only after preparation succeeds, before admitting new work.
-            if (session.revert) yield* SessionRevert.commit(bus, session)
-            return yield* admission.admit({
-              id: messageID,
-              sessionID: session.id,
-              item,
-              explicit: input.origin !== "automation",
-            })
-          }).pipe(
-            instances.provide(session),
-            Effect.provideService(Database.Service, database),
-            Effect.provideService(FSUtil.Service, fs),
-          )
-        })).pipe(
-          Effect.catchTag("SessionInbox.LifecycleConflict", () => new PromptConflictError({ sessionID, messageID })),
-        )
-        if (input.resume !== false) yield* execution.wake(sessionID)
-        return admitted
-      }),
-    ),
+  const prompt = Effect.fn("Session.prompt")(
+    (sessionID: SessionSchema.ID, input: PromptRequest, onAccepted?: Effect.Effect<void>) =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const session = yield* get(sessionID)
+          yield* requireOpen(session)
+          const messageID = input.id ?? SessionMessage.ID.create()
+          const admitted = yield* admission
+            .serialized(
+              sessionID,
+              Effect.gen(function* () {
+                const existing = yield* admission.reconcile({
+                  id: messageID,
+                  sessionID: session.id,
+                  type: "user",
+                  delivery: input.delivery ?? "steer",
+                })
+                if (existing) return existing
+                // Preparation, the staged revert commit and admission share one acquisition of the session's location
+                // services, so projections see its config whoever called prompt.
+                return yield* Effect.gen(function* () {
+                  const item = yield* restore(SessionPrompt.prepare({ session, messageID, input }))
+                  // Commit a staged revert only after preparation succeeds, before admitting new work.
+                  if (session.revert) yield* SessionRevert.commit(bus, session)
+                  return yield* admission.admit({
+                    id: messageID,
+                    sessionID: session.id,
+                    item,
+                    explicit: input.origin !== "automation",
+                  })
+                }).pipe(
+                  instances.provide(session),
+                  Effect.provideService(Database.Service, database),
+                  Effect.provideService(FSUtil.Service, fs),
+                )
+              }),
+            )
+            .pipe(
+              Effect.catchTag(
+                "SessionInbox.LifecycleConflict",
+                () => new PromptConflictError({ sessionID, messageID }),
+              ),
+            )
+          if (input.resume !== false) yield* execution.wake(sessionID)
+          // Checkpoint an accepted handoff before observing cancellation. Prompt preparation above stays interruptible.
+          if (onAccepted) yield* onAccepted
+          return admitted
+        }),
+      ),
   )
   const shell = Effect.fn("Session.shell")(function* (
     sessionID: SessionSchema.ID,
     input: { id?: SessionMessage.ID; command: string },
   ) {
     const session = yield* get(sessionID)
+    yield* requireOpen(session)
     // The server owns completion recording even if the submitting client disconnects.
     const running = yield* Effect.gen(function* () {
       const started = yield* SessionShell.start({ session, command: input.command }).pipe(
@@ -254,9 +312,12 @@ export const make = Effect.fn("Session.make")(function* () {
             description: input.command,
             metadata: { source: "shell", state: "error" },
             resume: false,
-          }),
+          }).pipe(
+            Effect.catchTag("Session.NotFoundError", () => Effect.void),
+            Effect.orDie,
+          ),
         ),
-        Effect.orDie,
+        Effect.mapError((error) => new ShellStartError({ sessionID, message: error.message })),
       )
       yield* bus.publish(
         SessionEvent.Shell.Started,
@@ -288,6 +349,7 @@ export const make = Effect.fn("Session.make")(function* () {
     input: { messageID?: SessionMessage.ID; skill: Skill.ID; resume?: boolean },
   ) {
     const session = yield* get(sessionID)
+    yield* requireOpen(session)
     const skill = yield* SessionSkill.get({ session, skill: input.skill }).pipe(
       Effect.provideService(Instance.Service, instances),
     )
@@ -311,6 +373,7 @@ export const make = Effect.fn("Session.make")(function* () {
     input: { id?: SessionMessage.ID; delivery?: SessionInbox.Delivery },
   ) {
     const session = yield* get(sessionID)
+    yield* requireOpen(session)
     if (session.revert) yield* SessionRevert.commit(bus, session)
     const inputID = input.id ?? SessionMessage.ID.create()
     const admitted = yield* admission
@@ -330,62 +393,31 @@ export const make = Effect.fn("Session.make")(function* () {
     yield* execution.awaitIdle(sessionID)
   })
   const resume = Effect.fn("Session.resume")(function* (sessionID: SessionSchema.ID) {
-    yield* get(sessionID)
+    const session = yield* get(sessionID)
+    yield* requireOpen(session)
     yield* execution.resume(sessionID)
   })
-  const synthetic = Effect.fn("Session.synthetic")(
-    (
-      sessionID: SessionSchema.ID,
-      input: {
-        id?: SessionMessage.ID
-        text: string
-        description?: string
-        metadata?: Record<string, unknown>
-        delivery?: SessionInbox.Delivery
-        resume?: boolean
-      },
-    ) =>
-      Effect.uninterruptible(
-        Effect.gen(function* () {
-          yield* get(sessionID)
-          const inputID = input.id ?? SessionMessage.ID.create()
-          const admittedInput = {
-            type: "synthetic",
-            payload: SessionInbox.SyntheticPayload.make({
-              text: input.text,
-              description: input.description,
-              metadata: input.metadata,
-            }),
-            delivery: input.delivery ?? "steer",
-          } satisfies SessionInbox.Item
-          const admitted = yield* admission
-            .admit({
-              id: inputID,
-              sessionID,
-              item: admittedInput,
-            })
-            .pipe(
-              Effect.catchTag(
-                "SessionInbox.LifecycleConflict",
-                () => new SyntheticConflictError({ sessionID, inputID }),
-              ),
-            )
-          if (input.resume !== false && !(yield* get(sessionID)).revert) yield* execution.wake(sessionID)
-          return admitted
-        }),
-      ),
-  )
+  const admitSynthetic = SessionSynthetic.make(store, admission, execution.wake)
+  const synthetic = (sessionID: SessionSchema.ID, input: Omit<Parameters<typeof admitSynthetic>[0], "sessionID">) =>
+    admitSynthetic({ ...input, sessionID })
   const interrupt = Effect.fn("Session.interrupt")(
     (sessionID: SessionSchema.ID, options?: { readonly resume?: boolean }) =>
       Effect.uninterruptible(execution.interrupt(sessionID, options)),
   )
   const stage = Effect.fn("Session.revert.stage")(function* (
     sessionID: SessionSchema.ID,
-    input: { messageID: SessionMessage.ID; files?: boolean },
+    input: { messageID: SessionMessage.ID; files?: boolean; beforeRestore?: Effect.Effect<void> },
   ) {
     const session = yield* get(sessionID)
     if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
-    return yield* SessionRevert.stage({ session, messageID: input.messageID, files: input.files }).pipe(
+    return yield* SessionRevert.stage({
+      session,
+      messageID: input.messageID,
+      files: input.files,
+      beforeRestore: (input.beforeRestore ?? Effect.void).pipe(
+        Effect.andThen(Effect.sync(() => repl.forget(sessionID))),
+      ),
+    }).pipe(
       Effect.provideService(Instance.Service, instances),
       Effect.provideService(Database.Service, database),
       Effect.provideService(Bus.Service, bus),
@@ -495,7 +527,7 @@ export const make = Effect.fn("Session.make")(function* () {
       revert,
     }
   }
-  return { forSession }
+  return { forSession, operations }
 })
 
 export type Handle = ReturnType<Effect.Success<ReturnType<typeof make>>["forSession"]>

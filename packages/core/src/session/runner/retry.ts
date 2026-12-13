@@ -1,6 +1,6 @@
 export * as SessionRunnerRetry from "./retry.js"
 
-import { AIError, isRetryable } from "@opencode/ai/effect"
+import { AIError } from "@opencode/ai/effect"
 import { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
 import { SessionError } from "@opencode/schema/session-error"
@@ -11,8 +11,6 @@ import type { PluginHooks } from "../../plugin/hooks.js"
 import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
-
-export { isRetryable }
 
 interface Input {
   readonly cause: AIError
@@ -27,6 +25,9 @@ export interface Decision {
   readonly retry: true
   readonly attempt: number
   readonly delay: number
+  /** Retry count allowance; absent for the independent unreachable-network time window. */
+  readonly budget?: number
+  readonly windowMs?: number
 }
 
 export const policy = (sessionID: SessionSchema.ID) =>
@@ -50,7 +51,12 @@ export const policy = (sessionID: SessionSchema.ID) =>
           Number.isFinite(event.decision.delay) && event.decision.delay >= 0
             ? Math.ceil(event.decision.delay)
             : next.delay
-        return { retry: true as const, attempt: next.attempt, delay: normalized }
+        return {
+          retry: true as const,
+          attempt: next.attempt,
+          delay: normalized,
+          ...("budget" in next ? { budget: next.budget } : { windowMs: next.windowMs }),
+        }
       })
   })
 
@@ -59,11 +65,14 @@ export const make = (bus: Bus.Interface, sessionID: SessionSchema.ID) =>
     const policyDecision = yield* policy(sessionID)
     let exhausted = false
     let pending: { assistantMessageID: SessionMessage.ID; attempt: number } | undefined
-    const decide = (input: Input) => policyDecision(input).pipe(
-      Effect.tap((decision) => Effect.sync(() => {
-        exhausted = !decision.retry && decision.exhausted === true
-      })),
-    )
+    const decide = (input: Input) =>
+      policyDecision(input).pipe(
+        Effect.tap((decision) =>
+          Effect.sync(() => {
+            exhausted = !decision.retry && decision.exhausted === true
+          }),
+        ),
+      )
     const settle = (disposition: typeof SessionMessage.RetryDisposition.Type) =>
       Effect.gen(function* () {
         if (!pending) return
@@ -97,7 +106,10 @@ export const make = (bus: Bus.Interface, sessionID: SessionSchema.ID) =>
           attempt: input.decision.attempt,
           at: scheduled + input.decision.delay,
           error: input.error,
-          experimental: { budget: ModelRetry.RETRY_BUDGET },
+          experimental: {
+            ...(input.decision.budget === undefined ? {} : { budget: input.decision.budget }),
+            ...(input.decision.windowMs === undefined ? {} : { windowMs: input.decision.windowMs }),
+          },
         })
         pending = { assistantMessageID: input.assistantMessageID, attempt: input.decision.attempt }
         const remaining = Math.max(0, scheduled + input.decision.delay - (yield* Clock.currentTimeMillis))

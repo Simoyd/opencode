@@ -30,16 +30,14 @@ const touchScroll = /mobile-timeline-scroll\.spec\.ts/
 
 export default defineConfig({
   testDir: "./e2e",
-  testIgnore: [
-    "service-worker/**",
-    process.env.OPENCODE_PERFORMANCE === "1" ? "performance/**/*.test.ts" : "performance/**",
-  ],
+  // Each has its own config and script: test:service-worker and test:stability.
+  testIgnore: ["service-worker/**", "stability/**"],
   outputDir: "./e2e/test-results",
   timeout: 60_000,
   expect: {
     timeout: 10_000,
   },
-  fullyParallel: process.env.PLAYWRIGHT_FULLY_PARALLEL === "1",
+  fullyParallel: process.env.PLAYWRIGHT_FULLY_PARALLEL === "1" || !!process.env.CI,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
   workers,

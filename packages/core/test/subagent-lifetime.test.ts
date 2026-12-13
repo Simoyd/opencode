@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -33,13 +33,18 @@ const it = testEffect(
       Global.node.replace(tempGlobalLayer),
       offlineModels,
       Watcher.node.replace(Watcher.configured({ enabled: false })),
-      LayerNodePlatform.llmClient.replace(llmLayer),
+      LayerNodePlatform.aiClient.replace(llmLayer),
       SessionRunnerModel.node.replace(
         Layer.succeed(SessionRunnerModel.Service, {
+          select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
           resolve: () =>
             Effect.succeed(
               SessionRunnerModel.resolved(
-                LanguageModel.make({ id: "review", provider: "test", route: OpenAIChat.route }),
+                LanguageModel.make({
+                  id: "review",
+                  provider: "test",
+                  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+                }),
                 {
                   capabilities: { tools: true, input: ["text"], output: ["text"] },
                   cost: [],
@@ -56,7 +61,6 @@ const it = testEffect(
 describe("subagent observer lifetime", () => {
   for (const [evict, outcome] of [
     [false, "completed"],
-    [true, "completed"],
     [true, "cancelled"],
   ] as const) {
     it.live(
@@ -107,11 +111,11 @@ describe("subagent observer lifetime", () => {
                 sessionID: child.id,
                 description: "Review fixture",
                 prompt: "Review the fixture",
-                background: true,
               },
             },
           }, parent.model!)
           expect(result.status).toBe("completed")
+          expect(result.output).toMatchObject({ status: "running" })
           yield* gate.started
           expect((yield* sessions.context(parent.id)).filter((message) => message.type === "synthetic")).toEqual([])
           if (evict) {

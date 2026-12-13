@@ -9,10 +9,13 @@ import { TextInput } from "@opencode/ui/text-input"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useGlobal } from "@/runtime/server/runtime"
+import { createEnvSecretsEnabled } from "@/secrets/enabled"
 import { ProjectIcon } from "@/shell/layout/project-icon"
 import { useCommand } from "@/shell/commands/command"
 import { useSettingsServers } from "./servers/inventory"
+import { canIndexServerSettings } from "./servers/machine"
 import { useSettingsSurface } from "./surface"
+import { useSettings } from "./model"
 import { rankSettings, type SettingsSearchResult } from "./search-results"
 import { settingsSearchIndex } from "./search-index"
 import { SettingsSearchEmpty } from "./search-empty"
@@ -37,7 +40,7 @@ export function SettingsSearch() {
     })
   }
 
-  createEffect(on(() => search.state.query, updateOverflow))
+  createEffect(on(search.query, updateOverflow))
   onMount(() => {
     if (input) createResizeObserver(input, updateOverflow)
     const screen = root?.closest<HTMLElement>(".settings-screen")
@@ -63,7 +66,7 @@ export function SettingsSearch() {
 
   const catalog = createSettingsSearchCatalog()
 
-  const matches = createMemo(() => rankSettings(search.state.query, catalog()))
+  const matches = createMemo(() => rankSettings(search.query(), catalog()))
 
   const category = (item: SettingsSearchResult) =>
     item.topLevel
@@ -99,7 +102,7 @@ export function SettingsSearch() {
     return item.projectName ?? ""
   }
 
-  const expanded = () => !!search.state.query.trim() && (!state.narrow || search.state.expanded)
+  const expanded = () => search.active() && (!state.narrow || search.expanded())
 
   const select = (item: SettingsSearchResult) => {
     list?.setActive(item.id)
@@ -120,9 +123,9 @@ export function SettingsSearch() {
   }
 
   return (
-    <div ref={root} class="settings-search" data-empty={!search.state.query.trim()}>
+    <div ref={root} class="settings-search" data-empty={!search.active()}>
       <SearchList
-        query={search.state.query}
+        query={search.query()}
         onQuery={(query) => search.input(query)}
         placeholder={language.t("settings.search.placeholder")}
         label={language.t("settings.search.results")}
@@ -146,18 +149,18 @@ export function SettingsSearch() {
             </Show>
           </>
         )}
-        empty={<SettingsSearchEmpty query={search.state.query} />}
+        empty={<SettingsSearchEmpty query={search.query()} />}
         footer={matches().length > shown().length ? language.t("settings.search.refine") : undefined}
-        scrollTop={search.state.scrollTop}
+        scrollTop={search.scrollTop()}
         onScroll={(top) => search.scroll(top)}
         ref={(handle) => {
           list = handle
-          handle.setActive(search.state.highlighted || undefined)
+          handle.setActive(search.highlighted())
         }}
         onActive={(item) => item && search.highlight(item.id)}
         onSelect={select}
         onKeyDown={(event) => {
-          if (event.key === "Escape" && search.state.query) {
+          if (event.key === "Escape" && search.query()) {
             event.preventDefault()
             event.stopPropagation()
             clear()
@@ -167,7 +170,7 @@ export function SettingsSearch() {
 
           if (
             !expanded() &&
-            search.state.query.trim() &&
+            search.active() &&
             (event.key === "ArrowDown" || event.key === "ArrowUp") &&
             !event.shiftKey &&
             !event.ctrlKey &&
@@ -183,14 +186,14 @@ export function SettingsSearch() {
             {...field}
             ref={input}
             type="search"
-            value={search.state.query}
-            leadingIcon={<Icon name="magnifying-glass" size="small" />}
+            value={search.query()}
+            leadingIcon={<Icon name="magnifying-glass" />}
             placeholder={language.t("settings.search.placeholder")}
             aria-label={language.t("settings.search.placeholder")}
             data-overflow-start={state.overflow.start}
             data-overflow-end={state.overflow.end}
             showClearButton
-            clearIcon="circle-xmark"
+            clearIcon="close"
             onClearClick={clear}
             onFocus={() => search.expand()}
             onScroll={updateOverflow}
@@ -216,7 +219,7 @@ export function SettingsSearch() {
                     { title: item().title, scope: item().owner, page: item().page },
                   )
             }
-            aria-current={search.state.selected === item().id ? "location" : undefined}
+            aria-current={search.selected() === item().id ? "location" : undefined}
             data-setting-target={item().view.target}
             data-result-id={item().id}
             title={[item().owner, item().page].filter(Boolean).join(" › ")}
@@ -253,15 +256,24 @@ export function createSettingsSearchCatalog() {
   const global = useGlobal()
   const servers = useSettingsServers()
   const surface = useSettingsSurface()
+  const settings = useSettings()
+
+  const envSecrets = createEnvSecretsEnabled(() => {
+    const key = surface.server()?.key
+
+    return key ? global.serverCtx(key)?.data : undefined
+  })
+
   const mobile = createMediaQuery("(max-width: 767px)")
 
   const inventory = createMemo(() =>
     servers().map((server) => {
-      const context = server.connection ? global.ensureServerCtx(server.connection) : undefined
+      // Indexed exactly while the server's pages can open, so a result never leads to its unavailable state.
+      const context = canIndexServerSettings(server.availability) ? global.serverCtx(server.key) : undefined
 
       return {
         ...server,
-        connected: context?.sdk.connection.status() === "connected",
+        connected: !!context,
         projects: context ? context.projects.list() : [],
       }
     }),
@@ -272,8 +284,12 @@ export function createSettingsSearchCatalog() {
       servers: inventory(),
       selected: surface.server()?.key,
       desktop: platform.platform === "desktop",
+      linux: platform.platform === "desktop" && platform.os === "linux",
       browser: platform.platform === "desktop",
       mobile: mobile(),
+      classicQuestions: !settings.general.questionComposer(),
+      modelRoles: settings.general.modelRoles(),
+      envSecrets: envSecrets(),
       translate: language.t,
       plugins: surface.plugins.items(),
     }),

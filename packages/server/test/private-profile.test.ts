@@ -7,6 +7,7 @@ import { ServerFetch } from "../src/fetch"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { withEnv } from "../../core/test/fixture/env"
 import { it } from "../../core/test/lib/effect"
+import { serveRoutes } from "./fixture/routes"
 
 const options = {
   database: { path: ":memory:" },
@@ -59,15 +60,16 @@ it.live("pure native services exclude external plugin discovery and retain built
     })
     for (const externalPlugins of [false, true]) {
       yield* Effect.gen(function* () {
-        const handler = yield* ServerFetch.make({
+        const server = yield* serveRoutes({
           ...options, config: { directory: root.path, project: false }, experimental: { externalPlugins },
         })
-        // Agent catalog waits for plugin activation; inventory alone is a snapshot.
-        const agents = yield* Effect.promise(() => handler(new Request("http://localhost/api/agent", {
+        // Catalog endpoints are snapshots. Only the fixture waits for its Location's plugins.
+        yield* server.pluginsLoaded(root.path)
+        const agents = yield* Effect.promise(() => server.handler(new Request("http://localhost/api/agent", {
           headers: { "x-opencode-directory": root.path },
         })))
         expect(agents.status).toBe(200)
-        const response = yield* Effect.promise(() => handler(new Request("http://localhost/api/plugin", {
+        const response = yield* Effect.promise(() => server.handler(new Request("http://localhost/api/plugin", {
           headers: { "x-opencode-directory": root.path },
         })))
         expect(response.status).toBe(200)

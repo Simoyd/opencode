@@ -11,7 +11,7 @@ import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
 import { SessionSchema } from "../../session/schema.js"
-import { SubagentCompletion } from "../../session/subagent-completion.js"
+import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SubagentJob } from "../../session/subagent-job.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSubagent } from "@opencode/schema/session-subagent"
@@ -22,8 +22,8 @@ const backgroundResult = (sessionID: SessionSchema.ID) => ({
   sessionID,
   status: "running" as const,
   output: [
-    `The subagent is working in the background (sessionID: ${sessionID}). You will be notified automatically when it finishes.`,
-    "DO NOT sleep, poll for progress, ask the subagent for status, or duplicate this subagent's work; avoid working with the same files or topics it is using.",
+    `The subagent is working in the background (sessionID: ${sessionID}). You will receive a <background-result kind="subagent"> message when it goes idle, and again after each later round of work.`,
+    "DO NOT sleep, poll, proactively check on its progress, or duplicate this subagent's work.",
     "Work on non-overlapping tasks, or briefly tell the user what you launched and end your response.",
     "To send it follow-ups or change its instructions while it runs, call subagent again with this sessionID.",
   ].join("\n"),
@@ -43,24 +43,19 @@ export const Input = Schema.Struct({
   sessionID: Schema.optionalKey(SessionSchema.ID).annotate({
     description: "Send a follow-up to an existing subagent, running or finished. Omit to start a new one.",
   }),
-  background: Schema.optionalKey(Schema.Boolean).annotate({
-    description:
-      "Run the subagent in the background and return immediately. You will be notified when it completes. DO NOT sleep, poll, or proactively check on its progress.",
-  }),
 })
 
 export const Output = Schema.Struct({
   sessionID: SessionSchema.ID,
-  status: Schema.Literals(["completed", "compacted", "running"]),
+  status: Schema.Literal("running"),
   output: Schema.String,
 })
 export const description = [
   "Spawns an agent in a child session to work on the specified task.",
-  "The output includes a sessionID you can pass back later to continue that specific conversation with the subagent.",
+  'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message each time the child goes idle, including after later work.',
+  "Keep working on non-overlapping tasks, or briefly tell the user what you launched and end your response. Do not sleep, poll, or proactively check on the child's progress.",
   "New child sessions start with fresh context, so include all relevant context and instructions when you don't pass a sessionID.",
-  "Foreground (default) runs the subagent to completion and returns its final response.",
-  "Background mode (background=true) launches it asynchronously and returns immediately; you are notified when it finishes.",
-  "Use background only for independent work that can run while you continue elsewhere.",
+  "Pass the returned sessionID to continue that specific child conversation. A follow-up to a running child joins its current run.",
 ].join("\n")
 
 export const Plugin = {
@@ -74,36 +69,7 @@ export const Plugin = {
     const models = yield* Model.Service
     const subagents = yield* SubagentJob.Service
 
-    const resolveModel = Effect.fn("SubagentTool.resolveModel")(function* (input: string) {
-      const ref = yield* Effect.try({
-        try: () => Model.Ref.parse(input),
-        catch: () =>
-          new ToolFailure({
-            message: `Invalid model "${input}". Use "providerID/modelID" or "providerID/modelID#variant".`,
-          }),
-      })
-      const model = (yield* models.available()).find(
-        (model) => model.providerID === ref.providerID && model.id === ref.id,
-      )
-      if (model === undefined) {
-        const other = (yield* models.available(["image", "decision"])).find(
-          (model) => model.providerID === ref.providerID && model.id === ref.id,
-        )
-        return yield* new ToolFailure({
-          message: other
-            ? `Model "${ref.providerID}/${ref.id}" is ${other.type === "image" ? "an image" : "a decision"} model; subagents need a chat model. Use the models tool to find one.`
-            : `Model "${ref.providerID}/${ref.id}" is not available. Use the models tool to see what is available.`,
-        })
-      }
-      if (ref.variant !== undefined && !model.variants.some((variant) => variant.id === ref.variant))
-        return yield* new ToolFailure({
-          message:
-            model.variants.length === 0
-              ? `Model "${ref.providerID}/${ref.id}" has no variants. Omit the variant.`
-              : `Variant "${ref.variant}" is not available for "${ref.providerID}/${ref.id}". Available: ${model.variants.map((variant) => variant.id).join(", ")}.`,
-        })
-      return ref
-    })
+    const resolveModel = (input: string) => resolveModelRef(models, input)
 
     yield* ctx.tool
       .transform((editor) =>
@@ -122,20 +88,12 @@ export const Plugin = {
                     (error) => new ToolFailure({ message: `Parent session not found: ${context.sessionID}`, error }),
                   ),
                 )
-              let current = parent
-              let depth = 0
-              while (current.parentID) {
-                depth++
-                current = yield* sessions
-                  .get(current.parentID)
-                  .pipe(
-                    Effect.mapError(
-                      (error) => new ToolFailure({ message: `Parent session not found: ${current.parentID}`, error }),
-                    ),
-                  )
-              }
-              const limit = Config.latest(yield* config.entries(), "experimental")?.subagent_depth ?? 1
-              if (depth >= limit)
+              const limit = yield* SubagentDepth.reached(parent, sessions, config).pipe(
+                Effect.mapError(
+                  (error) => new ToolFailure({ message: `Parent session not found: ${error.sessionID}`, error }),
+                ),
+              )
+              if (limit !== undefined)
                 return yield* new ToolFailure({
                   message: `Subagent depth limit reached (${limit}). Increase "experimental.subagent_depth" to allow nested subagents.`,
                 })
@@ -148,13 +106,7 @@ export const Plugin = {
                   action: name,
                   resources: [agent.id],
                   save: [agent.id],
-                  sessionID: context.sessionID,
-                  agent: context.agent,
-                  source: {
-                    type: "tool",
-                    messageID: context.messageID,
-                    id: context.id,
-                  },
+                  ...Permission.invocation(context),
                 })
                 .pipe(Effect.mapError((error) => new ToolFailure({ message: `Subagent denied: ${agent.id}`, error })))
 
@@ -205,8 +157,11 @@ export const Plugin = {
                     ),
                   ))
 
-              const background = input.background === true || existing !== undefined && (yield* jobs.runningBackground)
-                .some((job) => job.kind === "subagent" && job.childSessionID === child.id)
+              // A child that is not draining yet must be admitted without waking: the job's resume
+              // owns the start, so the period cannot run before its boundary is registered.
+              const running =
+                existing !== undefined &&
+                ((yield* sessions.active).has(existing.id) || (yield* jobs.get(existing.id))?.status === "running")
               const origin: SessionSubagent.Origin = {
                 parentSessionID: context.sessionID,
                 parentMessageID: context.messageID,
@@ -216,18 +171,31 @@ export const Plugin = {
                 agent: agent.id,
                 description: input.description,
                 resumed: existing !== undefined,
-                background,
+                background: true,
               }
-              // Verify the actual invoking row, including on resume; a child ID alone is not an origin.
               const owner = yield* sessions.message({ sessionID: context.sessionID, messageID: context.messageID })
-              if (owner?.type !== "assistant" || !owner.content.some((part) =>
-                part.type === "tool" && part.id === context.id && part.name === name && part.state.status === "running"))
+              if (
+                owner?.type !== "assistant" ||
+                !owner.content.some(
+                  (part) =>
+                    part.type === "tool" &&
+                    part.id === context.id &&
+                    part.name === name &&
+                    part.state.status === "running",
+                )
+              )
                 return yield* new ToolFailure({ message: "Subagent invocation is no longer current" })
               yield* context.progress({ sessionID: child.id, status: "running", experimental: { subagent: origin } })
               yield* sessions.bindSubagent(origin)
+              yield* sessions
+                .setMetadata({
+                  sessionID: child.id,
+                  metadata: { ...child.metadata, experimental: { subagent: origin } },
+                })
+                .pipe(
+                  Effect.mapError((error) => new ToolFailure({ message: "Failed to record subagent origin", error })),
+                )
 
-              // Standard prompt admission outside the job: Job.start joining a running child skips
-              // its run effect, and the default wake starts an idle child or steers a running one.
               yield* sessions
                 .prompt({
                   sessionID: child.id,
@@ -237,16 +205,13 @@ export const Plugin = {
                     existing === undefined
                       ? ["You are a subagent spawned by another session.", input.prompt].join("\n")
                       : input.prompt,
-                  ...(background && existing === undefined ? { resume: false } : {}),
+                  ...(running ? {} : { resume: false }),
                 })
                 .pipe(
                   Effect.mapError(
                     (error) => new ToolFailure({ message: `Failed to prompt subagent: ${child.id}`, error }),
                   ),
                 )
-              yield* sessions.setMetadata({ sessionID: child.id,
-                metadata: { ...child.metadata, experimental: { subagent: origin } } })
-                .pipe(Effect.mapError((error) => new ToolFailure({ message: "Failed to record subagent origin", error })))
 
               const recovery = {
                 kind: "subagent" as const,
@@ -257,49 +222,16 @@ export const Plugin = {
                 experimental: { subagent: origin },
               }
               yield* subagents.start(recovery)
-
-              if (background) {
-                yield* subagents.background(recovery)
-                return { ...backgroundResult(child.id), origin }
-              }
-
-              const result = yield* jobs.block({ id: child.id, sessionID: context.sessionID }).pipe(
-                Effect.onInterrupt(() =>
-                  Effect.all([sessions.interrupt(child.id), jobs.cancel(child.id)], {
-                    discard: true,
-                  }),
-                ),
-              )
-              if (result?.type === "backgrounded") {
-                yield* context.progress({ sessionID: child.id, status: "running", experimental: { subagent: { ...origin, background: true } } })
-                yield* sessions.bindSubagent({ ...origin, background: true })
-                yield* subagents.notify(recovery, result.info.started_at)
-                return { ...backgroundResult(child.id), origin: { ...origin, background: true } }
-              }
-              // Failure surfaces keep the sessionID visible so the model can continue the child.
-              if (result?.info.status === "error")
-                return yield* new ToolFailure({
-                  message: `Subagent failed (sessionID: ${child.id}): ${result.info.error ?? "unknown error"}`,
-                })
-              if (result?.info.status === "cancelled")
-                return yield* new ToolFailure({ message: `Subagent cancelled (sessionID: ${child.id})` })
-              const receipt = yield* sessions.subagent(context.sessionID, context.messageID, context.id)
-              if (!result || (receipt?.status !== "completed" && receipt?.status !== "compacted"))
-                return yield* new ToolFailure({ message: `Subagent invocation did not complete (sessionID: ${child.id}, state: ${receipt?.status ?? "unavailable"})` })
-              return {
-                sessionID: child.id,
-                status: receipt.status,
-                output: receipt?.output ?? SubagentCompletion.NO_TEXT,
-                origin,
-              }
+              return { ...backgroundResult(child.id), origin }
             }).pipe(
               Effect.map((output) => ({
                 output: { sessionID: output.sessionID, status: output.status, output: output.output },
-                content:
-                  output.status === "compacted" ? SubagentCompletion.compactedText(output.sessionID, output.output) : output.status === "completed"
-                    ? `<subagent sessionID="${output.sessionID}" state="completed">\n${output.output}\n</subagent>`
-                    : output.output,
-                metadata: { sessionID: output.sessionID, status: output.status, experimental: { subagent: output.origin } },
+                content: output.output,
+                metadata: {
+                  sessionID: output.sessionID,
+                  status: output.status,
+                  experimental: { subagent: output.origin },
+                },
               })),
             ),
         }),
@@ -347,3 +279,13 @@ export const Plugin = {
     yield* ctx.session.hook("generate", hook)
   }),
 }
+
+/** A model a caller named as "providerID/modelID" or "providerID/modelID#variant", checked to be an available chat model. */
+export const resolveModelRef = Effect.fn("SubagentTool.resolveModel")(function* (
+  models: Model.Interface,
+  input: string,
+) {
+  return yield* Model.resolveRef(models, input).pipe(
+    Effect.mapError((error) => new ToolFailure({ message: error.reason })),
+  )
+})
