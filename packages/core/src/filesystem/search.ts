@@ -37,7 +37,8 @@ function search(index: ReturnType<typeof emptyIndex>, input: FileSystem.FindInpu
       : input.type === "directory"
         ? Array.from(index.directories.values())
         : [...index.files.values(), ...index.directories.values()]
-  const result = fuzzysort.go(input.query, items, { limit: input.limit ?? 50 })
+  // A bare @ requests initial candidates, including in non-VCS directories using ripgrep.
+  const result = fuzzysort.go(input.query, items, { limit: input.limit ?? 50, all: input.query === "" })
   // Targets are owned by the current location index. The only global fuzzysort
   // state left is its query cache, which must not retain every query forever.
   fuzzysort.cleanup()

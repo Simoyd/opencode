@@ -294,6 +294,10 @@ describe("FileSystemSearch", () => {
         const search = yield* FileSystemSearch.Service
         yield* Effect.sleep("10 millis")
         expect(observed).toBeUndefined()
+        expect((yield* search.find({ query: "", type: "file", limit: 1 })).map((item) => item.path)).toEqual([
+          RelativePath.make("src/index.ts"),
+        ])
+        expect(yield* search.find({ query: "unmatched" })).toEqual([])
         yield* search.find({ query: "src", type: "directory" })
         expect(observed?.limit).toBe(100_000)
         expect(observed?.exclude).toEqual([...Protected.names()].map((name) => `${name}/**`))
