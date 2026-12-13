@@ -65,9 +65,9 @@ const targets =
     ? allTargets.filter((item) => targetName(item) === `${binary}-${requestedTarget}`)
     : singleFlag
       ? allTargets.filter((item) => {
-          if (item.os !== process.platform || item.arch !== process.arch || item.abi !== undefined) return false
+          if (item.os !== process.platform || item.arch !== process.arch) return false
           if (item.avx2 === false) return baselineFlag
-          return true
+          return item.abi === undefined
         })
       : allTargets
 if (!targets.length) throw new Error(`Unknown build target: ${requestedTarget}`)

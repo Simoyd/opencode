@@ -19,6 +19,7 @@ import type { Form } from "@opencode/schema/form"
 import type { DateTime } from "effect"
 import type { Skill } from "@opencode/schema/skill"
 import type { SessionContextUsage } from "@opencode/schema/session-context-usage"
+import type { Job } from "@opencode/schema/job"
 import type { InstructionEntry } from "@opencode/schema/instruction-entry"
 import type { Schema } from "effect"
 import type { Event } from "@opencode/schema/event"
@@ -42,7 +43,6 @@ import type { BlobStore } from "@opencode/schema/blob-store"
 import type { Automation } from "@opencode/schema/automation"
 import type { Artifact } from "@opencode/schema/artifact"
 import type { EnvSecret } from "@opencode/schema/env-secret"
-import type { Job } from "@opencode/schema/job"
 import type { Push } from "@opencode/schema/push"
 import type { Reference } from "@opencode/schema/reference"
 import type { Worktree } from "@opencode/schema/worktree"
@@ -695,9 +695,9 @@ export type ExperimentalSessionBackgroundActivityOutput = {
     readonly id: string
     readonly notificationID: SessionMessage.ID
     readonly completionID: SessionMessage.ID
-    readonly kind: "shell" | "subagent" | "image" | "video" | "codemode"
+    readonly kind: Job.Kind
     readonly title?: string | undefined
-    readonly status: "running" | "completed" | "error" | "cancelled"
+    readonly status: Job.Status
     readonly taskStatus?: "compacted" | undefined
     readonly started: number
     readonly completed?: number | undefined

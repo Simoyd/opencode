@@ -115,5 +115,5 @@ export const make = (bus: Bus.Interface, sessionID: SessionSchema.ID) =>
         const remaining = Math.max(0, scheduled + input.decision.delay - (yield* Clock.currentTimeMillis))
         yield* Effect.sleep(Duration.millis(remaining))
       })
-    return { decide, wait, start, settle }
+    return { decide, wait, start, settle, attempt: () => pending?.attempt }
   })

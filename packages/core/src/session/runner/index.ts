@@ -27,11 +27,6 @@ export type Position =
   | { readonly _tag: "Continue"; readonly step: number }
   | { readonly _tag: "BetweenTurns" }
 
-/** A tool interaction can stop its own runner without an external interrupt request. */
-export class InterruptionReason extends Context.Service<InterruptionReason, "user">()(
-  "SessionRunner.InterruptionReason",
-) {}
-
 export type DrainResult = Data.TaggedEnum<{
   Complete: { readonly reason?: "compaction" }
   Moved: { readonly at: Position }

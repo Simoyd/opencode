@@ -6283,8 +6283,6 @@ describe("SessionRunnerLLM", () => {
     // interruption the user caused rather than a shutdown the next server would resume.
     expect(exit._tag).toBe("Failure")
     if (exit._tag === "Failure") expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
-    if (exit._tag === "Failure")
-      expect(Context.getOrUndefined(Cause.annotations(exit.cause), SessionRunner.InterruptionReason)).toBe("user")
     expect(s.settlements.find((settlement) => settlement.sessionID === sessionID)?.reason).toBe("user")
     const execution = yield* SessionExecution.Service
     expect(yield* execution.isActive(sessionID)).toBe(false)
@@ -8529,6 +8527,12 @@ describe("SessionRunnerLLM", () => {
 
     // A client that opens the session now reads the text streamed so far before the part ends.
     expect((yield* s.messages).findLast((message) => message.type === "assistant")).toMatchObject({
+      type: "assistant",
+      content: [{ type: "text", text: "Hel" }],
+    })
+    const store = yield* SessionStore.Service
+    const transcript = yield* store.transcript(sessionID)
+    expect(transcript && "current" in transcript && transcript.current.at(-1)?.message).toMatchObject({
       type: "assistant",
       content: [{ type: "text", text: "Hel" }],
     })

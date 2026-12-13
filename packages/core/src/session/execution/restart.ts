@@ -68,7 +68,6 @@ type Notices = Pick<Session.Interface, "synthetic">
 
 /** The data an execute call saves: the run its snapshot and remote work are keyed by. */
 const CodeModeRunData = Schema.Struct({ runID: Schema.String })
-const shellPlacement = Schema.decodeUnknownOption(Schema.Struct({ location: Schema.optionalKey(Location.Ref) }))
 
 // Records an execute call whose Code Mode shells a boot sweep must not stop: its script job may resume and wait on
 // the commands the call started. The sweep protects by call ID, because the job record carries only the run ID.
@@ -885,16 +884,11 @@ export const layer = (options?: Options) =>
         if (calls.length === 0) return
         const session = yield* store.get(sessionID)
         if (!session) return
+        const shell = yield* shellOf(sessionID)
+        if (!shell) return
         yield* Effect.forEach(
           calls,
           Effect.fnUntraced(function* (call) {
-            if (call.part.state.status !== "running") return
-            const placement = shellPlacement(call.part.state.data)
-            const location = Option.isSome(placement)
-              ? (placement.value.location ?? session.location)
-              : session.location
-            const shell = yield* shellOf(sessionID, location)
-            if (!shell) return
             const info = yield* shell.byToolCall({
               sessionID,
               assistantMessageID: call.assistantMessageID,
@@ -914,7 +908,7 @@ export const layer = (options?: Options) =>
             // Backgrounded but stopped before the call was settled: its job row was already reattached (and, for a
             // command that already finished, may even be done).
             if (reattached.has(info.id)) return
-            yield* ShellTool.reattach({ shell, jobs, sessions: notices, sessionID, info, location })
+            yield* ShellTool.reattach({ shell, jobs, sessions: notices, sessionID, info, location: session.location })
           }),
           { discard: true },
         )
@@ -942,17 +936,11 @@ export const layer = (options?: Options) =>
           yield* discardCodeModeRun(session, sessionID, call.runID, call)
           yield* failCodeModeCall(sessionID, call)
         }
-        if (session) {
+        const shell = calls.length ? yield* shellOf(sessionID) : undefined
+        if (shell) {
           yield* Effect.forEach(
             calls,
             Effect.fnUntraced(function* (call) {
-              if (call.part.state.status !== "running") return
-              const placement = shellPlacement(call.part.state.data)
-              const location = Option.isSome(placement)
-                ? (placement.value.location ?? session.location)
-                : session.location
-              const shell = yield* shellOf(sessionID, location)
-              if (!shell) return
               const info = yield* shell.byToolCall({
                 sessionID,
                 assistantMessageID: call.assistantMessageID,
@@ -1028,16 +1016,9 @@ export const layer = (options?: Options) =>
             return false
           }
           if (receipt.status !== "running" && receipt.status !== "pending") {
-            yield* deliverSubagentSafe(notices, background.notificationID, recovery, {
-              status:
-                receipt.status === "completed" || receipt.status === "compacted"
-                  ? "completed"
-                  : receipt.status === "error"
-                    ? "error"
-                    : "cancelled",
-              ...(receipt.status === "compacted" ? { taskStatus: "compacted" as const } : {}),
-              output: receipt.output,
-            })
+            // Delivery revalidates the exact receipt and classifies its outcome;
+            // keep the outbox's failure detail even if the job never settled.
+            yield* deliverSubagentSafe(notices, background.notificationID, recovery, background)
             return false
           }
         }
@@ -1390,13 +1371,21 @@ export const layer = (options?: Options) =>
             { discard: true },
           )
           const resumable: ResumableSubagent[] = []
+          // A settled report and a running successor can share a child. Only jobs
+          // that own execution this boot exclude it from direct claim recovery.
+          children.clear()
           yield* Effect.forEach(
             pending,
             Effect.fnUntraced(function* (background) {
               const recovery = background.recovery
-              if (recovery.kind !== "subagent" || !(yield* recoverable(background))) return
-              if (yield* recoverSubagent(background, recovery, notices)) resumable.push({ background, recovery })
-              else if (!(yield* execution.isActive(recovery.childSessionID))) children.delete(recovery.childSessionID)
+              if (recovery.kind !== "subagent") return
+              if (!(yield* recoverable(background))) {
+                children.add(recovery.childSessionID)
+                return
+              }
+              if (!(yield* recoverSubagent(background, recovery, notices))) return
+              children.add(recovery.childSessionID)
+              resumable.push({ background, recovery })
             }),
             { discard: true },
           )

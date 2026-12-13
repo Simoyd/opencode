@@ -341,10 +341,10 @@ export const layer = Layer.effect(
       const native = context.model.compaction?.type === "native"
       const model = yield* selectModel(context, settings.buffer, native)
       // The provider just rejected this context, so the estimate ran low; the first attempt already aims below it.
-      const initialBudget =
+      const overflowLimit =
         trigger.reason === "overflow"
-          ? Math.min(model.cap, Math.floor(total(trigger.estimate ?? estimatePrompt(context)) * SHRINK_STEPS[0]))
-          : model.cap
+          ? Math.floor(total(trigger.estimate ?? estimatePrompt(context)) * SHRINK_STEPS[0])
+          : Number.POSITIVE_INFINITY
 
       // The runner opened the manual compaction's message when it delivered the `/compact` item. An automatic one
       // opens here, before any wait, so a background summary still being written shows as a running compaction.
@@ -354,7 +354,7 @@ export const layer = Layer.effect(
         ? yield* usePrecomputed(
             trigger,
             held,
-            initialBudget,
+            Math.min(model.cap, overflowLimit),
             native || model.context.model.compaction?.type === "native",
           ).pipe(
             Effect.ensuring(
@@ -368,13 +368,7 @@ export const layer = Layer.effect(
       // use the current retention policy too, rather than restoring the old tail after that wait.
       const current = state.get()
       const selectedModel = current === settings ? model : yield* selectModel(context, current.buffer, native)
-      const budget =
-        trigger.reason === "overflow"
-          ? Math.min(
-              selectedModel.cap,
-              Math.floor(total(trigger.estimate ?? estimatePrompt(context)) * SHRINK_STEPS[0]),
-            )
-          : selectedModel.cap
+      const budget = Math.min(selectedModel.cap, overflowLimit)
       const selected = selectedModel.context === context ? trigger : { ...trigger, context: selectedModel.context }
       const textOnly = !current.autoContinue || current.keep === false
       const incompatible = {
@@ -425,6 +419,13 @@ export const layer = Layer.effect(
       const context = yield* load
       const sessionID = context.session.id
       const existing = precomputed.get(sessionID)
+      // Even below threshold an existing summary may need to be retired.
+      const ceiling = calculateCeiling(context.model.limit, settings.buffer)
+      const estimate = given ?? estimatePrompt(context)
+      const first = context.messages.find((message) => hasMeasuredPrompt(message, context.model.ref))
+      const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
+      const belowThreshold = total(estimate) < ceiling - Math.min(PRECOMPUTE_LEAD, (ceiling - cycleStart) / 2)
+      if (!existing && belowThreshold) return
       const model = yield* selectModel(context, settings.buffer, false)
       if (context.model.compaction?.type === "native" || model.context.model.compaction?.type === "native") {
         if (existing) {
@@ -434,13 +435,6 @@ export const layer = Layer.effect(
         return
       }
       const limit = tailLimit(settings.keep, model.cap)
-      // An unknown window has an infinite ceiling, which this never reaches. Past the ceiling it still starts: at the
-      // end of a turn, the next prompt then swaps it in instead of waiting for a summary.
-      const ceiling = calculateCeiling(context.model.limit, settings.buffer)
-      const estimate = given ?? estimatePrompt(context)
-      const first = context.messages.find((message) => hasMeasuredPrompt(message, context.model.ref))
-      const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
-
       const anchorIndex = context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
       const anchor = context.messages[anchorIndex]
       if (anchorIndex <= 0 || anchor?.type !== "assistant" || !anchor.tokens) return
@@ -462,7 +456,7 @@ export const layer = Layer.effect(
         if (index >= 0 && (existing.keepID === anchor.id || failures >= PRECOMPUTE_MAX_FAILURES)) return
         precomputed.delete(sessionID)
       }
-      if (total(estimate) < ceiling - Math.min(PRECOMPUTE_LEAD, (ceiling - cycleStart) / 2)) return
+      if (belowThreshold) return
       const retained = tailTokens(context, anchorIndex)
       if (retained > limit) return
       // After a model switch nothing is cached for the new model yet; wait until its first response has written it.

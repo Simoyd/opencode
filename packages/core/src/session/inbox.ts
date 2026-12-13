@@ -451,8 +451,13 @@ const listRows = (db: DatabaseService, sessionID: SessionSchema.ID) =>
     .all()
     .pipe(Effect.orDie)
 
+export const entries = Effect.fn("SessionInbox.entries")(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
+  const rows = yield* SessionBlob.hydrateInbox(db, yield* listRows(db, sessionID))
+  return rows.map((row) => ({ seq: row.enqueued_seq, item: fromRow(row) }))
+})
+
 export const list = Effect.fn("SessionInbox.list")(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
-  return (yield* SessionBlob.hydrateInbox(db, yield* listRows(db, sessionID))).map(fromRow)
+  return (yield* entries(db, sessionID)).map((entry) => entry.item)
 })
 
 /** {@link list} for clients that fetch media themselves: files stored in `blob` stay `media:` refs. */

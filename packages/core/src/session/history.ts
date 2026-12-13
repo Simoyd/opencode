@@ -24,6 +24,8 @@ import { SessionBackground } from "@opencode/schema/session-background"
 import { JobTable } from "../job/sql.js"
 import { SessionContextInput } from "./context-input.js"
 import { SessionContinuation } from "./continuation.js"
+import { LiveText } from "./runner/live-text.js"
+import { LiveToolMetadata } from "./runner/live-tool-metadata.js"
 
 type DatabaseService = Database.Interface["db"]
 
@@ -535,17 +537,12 @@ export const transcript = Effect.fn("SessionHistory.transcript")(function* (
           .all()
           .pipe(Effect.orDie)
         const messages = yield* decodeMessageRows(db, rows)
-        const entries = messages.map((message, index) => ({ seq: rows[index].seq, message }))
+        const entries = messages.map((message, index) => ({
+          seq: rows[index].seq,
+          message: selected ? message : LiveText.overlay(LiveToolMetadata.overlay(message)),
+        }))
         if (selected) return { through, region: selected, entries } satisfies SessionTranscript.Body
-        const pending = new Map((yield* SessionInbox.list(db, sessionID)).map((item) => [item.id, item]))
-        const inboxRows = yield* db
-          .select({ id: SessionInboxTable.id, seq: SessionInboxTable.enqueued_seq })
-          .from(SessionInboxTable)
-          .where(eq(SessionInboxTable.session_id, sessionID))
-          .orderBy(asc(SessionInboxTable.enqueued_seq))
-          .all()
-          .pipe(Effect.orDie)
-        const inbox = inboxRows.map((row) => ({ seq: row.seq, item: pending.get(row.id)! }))
+        const inbox = yield* SessionInbox.entries(db, sessionID)
         // Older sessions can still store inline parts. If both representations exist, inline content follows
         // the part rows, just as withParts reconstructs it; never lose an existing todo list on upgrade.
         const todo = yield* db
@@ -648,6 +645,10 @@ export const compacted = Effect.fn("SessionHistory.compacted")(function* (
   return yield* checkpointOutput(db, sessionID, idle.seq, after).pipe(Effect.orDie)
 })
 
+const decodeOrigin = Schema.decodeUnknownOption(SessionSubagent.Origin)
+const decodeStoredOrigin = Schema.decodeUnknownOption(Schema.fromJsonString(SessionSubagent.Origin))
+const sameOrigin = Schema.toEquivalence(SessionSubagent.Origin)
+
 /** A receipt is derived from ordinary rows, never from a retained duplicate child transcript. */
 export const subagent = Effect.fn("SessionHistory.subagent")(function* (
   db: DatabaseService,
@@ -664,16 +665,16 @@ export const subagent = Effect.fn("SessionHistory.subagent")(function* (
           .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, messageID)))
           .all()
           .pipe(Effect.orDie)
-        const owner = (yield* decodeMessageRows(db, owners))[0]
+        const owner = (yield* decodeMessageRowsWithRefs(db, owners))[0]
         if (owner?.type !== "assistant") return undefined
-        const tool = owner.content.find((part) => part.type === "tool" && part.id === toolCallID)
+        const calls = owner.content.filter((part) => part.type === "tool" && part.id === toolCallID)
+        if (calls.length !== 1) return undefined
+        const tool = calls[0]
         if (tool?.type !== "tool" || tool.name !== "subagent" || tool.state.status === "streaming") return undefined
-        if (owner.content.filter((part) => part.type === "tool" && part.id === toolCallID).length !== 1)
-          return undefined
         const experimental = tool.state.metadata?.experimental
-        const decoded = Schema.decodeUnknownOption(Schema.Struct({ subagent: SessionSubagent.Origin }))(experimental)
+        const decoded = decodeOrigin(isRecord(experimental) ? experimental.subagent : undefined)
         if (Option.isNone(decoded)) return undefined
-        const origin = decoded.value.subagent
+        const origin = decoded.value
         if (
           origin.parentSessionID !== sessionID ||
           origin.parentMessageID !== messageID ||
@@ -696,19 +697,20 @@ export const subagent = Effect.fn("SessionHistory.subagent")(function* (
         // Moving either session changes placement, not the exact invocation or parent identity.
         if (!parent || child.workspace_id !== parent.workspace_id) return undefined
         const through = yield* Bus.latestSequence(db, origin.childSessionID)
-        const prompts = yield* db
+        const promptRow = yield* db
           .select()
           .from(SessionMessageTable)
           .where(
             and(eq(SessionMessageTable.session_id, origin.childSessionID), eq(SessionMessageTable.id, origin.promptID)),
           )
-          .all()
+          .get()
           .pipe(Effect.orDie)
         // Revert staging hides rows before they are physically removed. Hidden owners cannot
         // authorize interaction even when a caller still holds their exact identifiers.
+        let hidden: number | undefined
         for (const [session, row] of [
           [parent, owners[0]],
-          [child, prompts[0]],
+          [child, promptRow],
         ] as const) {
           if (!row || !session.revert || !("messageID" in session.revert)) continue
           const boundary = yield* db
@@ -720,39 +722,43 @@ export const subagent = Effect.fn("SessionHistory.subagent")(function* (
             .get()
             .pipe(Effect.orDie)
           if (boundary && row.seq >= boundary.seq) return undefined
+          if (session === child) hidden = boundary?.seq
         }
-        const prompt = (yield* decodeMessageRows(db, prompts))[0]
+        const prompt = promptRow ? yield* decodeStoredRow(promptRow) : undefined
         if (prompt && prompt.type !== "user") return undefined
-        const pending = yield* SessionInbox.list(db, origin.childSessionID)
-        const admitted = pending.find((item) => item.id === origin.promptID && item.type === "user")
-        const metadata = prompt?.metadata ?? (admitted?.type === "user" ? admitted.payload.metadata : undefined)
-        const admittedOrigin = Schema.decodeUnknownOption(Schema.Struct({ subagent: SessionSubagent.Origin }))(
-          metadata?.experimental,
-        )
+        // Never hydrate attachments or the rest of the child's inbox to check admission.
+        const admission = prompt
+          ? undefined
+          : yield* db
+              .select({
+                seq: SessionInboxTable.enqueued_seq,
+                origin: sql<unknown>`json_extract(${SessionInboxTable.payload}, '$.metadata.experimental.subagent')`,
+              })
+              .from(SessionInboxTable)
+              .where(
+                and(
+                  eq(SessionInboxTable.session_id, child.id),
+                  eq(SessionInboxTable.id, origin.promptID),
+                  eq(SessionInboxTable.type, "user"),
+                  sql`json_type(${SessionInboxTable.payload}, '$.metadata.experimental.subagent') = 'object'`,
+                ),
+              )
+              .get()
+              .pipe(Effect.orDie)
+        const metadata = prompt?.metadata?.experimental
+        const admittedOrigin = admission
+          ? decodeStoredOrigin(admission.origin)
+          : decodeOrigin(isRecord(metadata) ? metadata.subagent : undefined)
         if (
           Option.isNone(admittedOrigin) ||
-          admittedOrigin.value.subagent.promptID !== origin.promptID ||
-          admittedOrigin.value.subagent.parentSessionID !== sessionID ||
-          admittedOrigin.value.subagent.parentMessageID !== messageID ||
-          admittedOrigin.value.subagent.toolCallID !== toolCallID ||
-          admittedOrigin.value.subagent.childSessionID !== origin.childSessionID ||
-          admittedOrigin.value.subagent.agent !== origin.agent ||
-          admittedOrigin.value.subagent.resumed !== origin.resumed ||
-          admittedOrigin.value.subagent.description !== origin.description ||
-          (admittedOrigin.value.subagent.background && !origin.background)
+          // A foreground invocation may have moved to the background, never the reverse.
+          (admittedOrigin.value.background && !origin.background) ||
+          !sameOrigin(origin, { ...admittedOrigin.value, background: origin.background })
         )
           return undefined
-        if (!prompt) {
+        if (!prompt || !promptRow) {
           // A steered compaction can overtake this verified follow-up without consuming it.
           // Only a checkpoint started after its admission belongs to this invocation.
-          const admission = yield* db
-            .select({ seq: SessionInboxTable.enqueued_seq })
-            .from(SessionInboxTable)
-            .where(
-              and(eq(SessionInboxTable.session_id, origin.childSessionID), eq(SessionInboxTable.id, origin.promptID)),
-            )
-            .get()
-            .pipe(Effect.orDie)
           const output = admission ? yield* compacted(db, origin.childSessionID, admission.seq) : undefined
           return {
             origin,
@@ -767,27 +773,38 @@ export const subagent = Effect.fn("SessionHistory.subagent")(function* (
             tools: [],
           } satisfies SessionSubagent.Receipt
         }
+        // Probe the indexed boundaries before loading bodies. A later user after
+        // idle still revokes routing, but cannot change this invocation's output.
+        const afterPrompt = and(
+          eq(SessionMessageTable.session_id, child.id),
+          gt(SessionMessageTable.seq, promptRow.seq),
+          hidden === undefined ? undefined : lt(SessionMessageTable.seq, hidden),
+        )
+        const next = (type: "idle" | "user") =>
+          db
+            .select({ seq: SessionMessageTable.seq })
+            .from(SessionMessageTable)
+            .where(and(afterPrompt, eq(SessionMessageTable.type, type)))
+            .orderBy(asc(SessionMessageTable.seq))
+            .limit(1)
+            .get()
+            .pipe(Effect.orDie)
+        const successor = yield* next("user")
+        const stop = yield* next("idle")
         const rows = yield* db
           .select()
           .from(SessionMessageTable)
           .where(
             and(
-              eq(SessionMessageTable.session_id, origin.childSessionID),
-              gte(SessionMessageTable.seq, prompts[0].seq),
-              child.revert && "messageID" in child.revert
-                ? sql`not exists (select 1 from session_message boundary where boundary.session_id = ${child.id} and boundary.id = ${child.revert.messageID} and boundary.seq <= ${SessionMessageTable.seq})`
-                : undefined,
+              afterPrompt,
+              successor ? lt(SessionMessageTable.seq, successor.seq) : undefined,
+              stop ? lte(SessionMessageTable.seq, stop.seq) : undefined,
             ),
           )
           .orderBy(asc(SessionMessageTable.seq))
           .all()
           .pipe(Effect.orDie)
-        const all = yield* decodeMessageRows(db, rows)
-        const boundary = all.findIndex(
-          (message, index) => index > 0 && (message.type === "user" || message.type === "idle"),
-        )
-        const end = boundary < 0 ? undefined : all[boundary]
-        const messages = boundary < 0 ? all : all.slice(0, boundary + (end?.type === "idle" ? 1 : 0))
+        const messages = yield* decodeMessageRowsWithRefs(db, rows)
         const assistants = messages.filter((message) => message.type === "assistant")
         const parts = assistants.flatMap((message) => message.content)
         const tools = parts.filter((part) => part.type === "tool")
@@ -798,9 +815,11 @@ export const subagent = Effect.fn("SessionHistory.subagent")(function* (
           .filter((part) => part.type === "text")
           .map((part) => part.text)
           .join("\n\n")
-        const idle = end?.type === "idle" ? end : undefined
+        const lastRow = messages.at(-1)
+        const idle = lastRow?.type === "idle" ? lastRow : undefined
+        const current = !successor
         const checkpointed =
-          idle?.reason === "compaction" || (!end && (yield* SessionContinuation.paused(db, origin.childSessionID)))
+          idle?.reason === "compaction" || (!idle && current && (yield* SessionContinuation.paused(db, child.id)))
         const status = checkpointed
           ? "compacted"
           : idle
@@ -809,7 +828,7 @@ export const subagent = Effect.fn("SessionHistory.subagent")(function* (
               : idle.outcome === "interrupted"
                 ? "interrupted"
                 : "error"
-            : end?.type === "user"
+            : !current
               ? "superseded"
               : "running"
         const background = yield* db
@@ -830,7 +849,6 @@ export const subagent = Effect.fn("SessionHistory.subagent")(function* (
           .pipe(Effect.orDie)
         // Queued follow-ups have not replaced the delivered invocation. In particular they
         // cannot revoke approval of its still-running child tool while it waits at a safe step.
-        const current = !all.slice(1).some((message) => message.type === "user")
         return {
           origin: background ? { ...origin, background: true } : origin,
           through,
@@ -845,11 +863,11 @@ export const subagent = Effect.fn("SessionHistory.subagent")(function* (
           completed: idle ? DateTime.toEpochMillis(idle.time.created) : undefined,
           output:
             status === "compacted"
-              ? yield* checkpointOutput(db, origin.childSessionID, boundary < 0 ? through : rows[boundary].seq)
+              ? yield* checkpointOutput(db, child.id, stop?.seq ?? through)
               : status === "completed"
                 ? output
                 : undefined,
-          messageCount: messages.length,
+          messageCount: messages.length + 1, // Include the admitted prompt.
           partCount: parts.length,
           toolCount: tools.filter((part) => part.state.status !== "streaming").length,
           tools: assistants.flatMap((message) =>
@@ -933,7 +951,7 @@ export const background = Effect.fn("SessionHistory.background")(function* (
           .pipe(Effect.orDie)
         const candidates = new Map<string, SessionSubagent.Origin>()
         for (const row of [...delivered, ...pending]) {
-          const origin = Schema.decodeUnknownOption(Schema.fromJsonString(SessionSubagent.Origin))(row.origin)
+          const origin = decodeStoredOrigin(row.origin)
           if (Option.isSome(origin) && origin.value.parentSessionID === sessionID)
             candidates.set(origin.value.promptID, origin.value)
         }

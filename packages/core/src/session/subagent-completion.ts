@@ -78,9 +78,9 @@ export const deliver = Effect.fnUntraced(function* <E>(
     readonly resume?: boolean
   },
 ) {
-  if (input.status === "running") return false
   const recovery = input.recovery
   const origin = recovery.experimental?.subagent
+  if (!origin && input.status === "running") return false
   const receipt =
     origin && sessions.subagent
       ? yield* sessions.subagent(origin.parentSessionID, origin.parentMessageID, origin.toolCallID)

@@ -5,6 +5,7 @@ import { SessionID } from "./session-id.js"
 import { SessionMessage } from "./session-message.js"
 import { SessionSubagent } from "./session-subagent.js"
 import { Location } from "./location.js"
+import { Kind, Status } from "./job.js"
 import { optional } from "./schema.js"
 
 /** No transcript, result, error, or shell output bodies. Fetch exact receipts/output separately. */
@@ -17,9 +18,9 @@ export const Job = Schema.Struct({
   id: Schema.String,
   notificationID: SessionMessage.ID,
   completionID: SessionMessage.ID,
-  kind: Schema.Literals(["shell", "subagent", "image", "video", "codemode"]),
+  kind: Kind,
   title: Schema.String.pipe(optional),
-  status: Schema.Literals(["running", "completed", "error", "cancelled"]),
+  status: Status,
   taskStatus: Schema.Literal("compacted").pipe(optional),
   started: Schema.Finite,
   completed: Schema.Finite.pipe(optional),

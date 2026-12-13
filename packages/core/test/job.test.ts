@@ -31,9 +31,11 @@ describe("Job", () => {
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
       const child = SessionSchema.ID.create()
-      yield* jobs.start({
-        id: child,
-        type: "subagent",
+      yield* jobs.recordSubagentReport({
+        notificationID: SessionMessage.ID.create(),
+        status: "completed",
+        taskStatus: "compacted",
+        output: "Actual checkpoint",
         recovery: {
           kind: "subagent",
           parentSessionID: SessionSchema.ID.create(),
@@ -41,13 +43,6 @@ describe("Job", () => {
           agent: "reviewer",
           description: "Checkpointed command",
         },
-        run: Effect.succeed({ output: "Actual checkpoint", taskStatus: "compacted" as const }),
-      })
-      yield* jobs.background(child)
-      expect((yield* jobs.wait({ id: child })).info).toMatchObject({
-        status: "completed",
-        taskStatus: "compacted",
-        output: "Actual checkpoint",
       })
       const restarted = yield* Job.make.pipe(Scope.provide(scope))
       const pending = yield* restarted.pendingBackground

@@ -146,7 +146,7 @@ export type StartInput = {
   recovery?: Recovery
   notificationID?: SessionMessage.ID
   background?: boolean
-  run: Effect.Effect<string | { output: string; taskStatus: "compacted" }, unknown>
+  run: Effect.Effect<string, unknown>
   // Runs when the job is cancelled (`cancel`, `cancelSession`), before its work is interrupted. Teardown, such as
   // a server shutdown, interrupts the work without it.
   cancel?: Effect.Effect<void>
@@ -330,11 +330,7 @@ export const make = Effect.gen(function* () {
       yield* bus.publish(SessionEvent.BackgroundChanged, { sessionID: ownerSessionID(job.recovery) }, { global: true })
   })
 
-  const settle = Effect.fnUntraced(function* (
-    id: string,
-    active: Active,
-    exit: Exit.Exit<Effect.Success<StartInput["run"]>, unknown>,
-  ) {
+  const settle = Effect.fnUntraced(function* (id: string, active: Active, exit: Exit.Exit<string, unknown>) {
     const completed_at = yield* Clock.currentTimeMillis
     const status: Exclude<Status, "running"> = Exit.isSuccess(exit)
       ? "completed"
@@ -350,7 +346,7 @@ export const make = Effect.gen(function* () {
         ...job.info,
         status,
         completed_at,
-        ...(output !== undefined ? (typeof output === "string" ? { output } : output) : {}),
+        ...(output !== undefined ? { output } : {}),
         ...(error !== undefined ? { error } : {}),
       },
     })

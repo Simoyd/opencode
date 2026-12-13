@@ -199,6 +199,10 @@ export type SessionContextInputStatus = {
   estimatedTokenCount: number
 }
 
+export type JobKind = "shell" | "subagent" | "image" | "video" | "codemode"
+
+export type JobStatus = "running" | "completed" | "error" | "cancelled"
+
 export type InstructionEntryKey = string
 
 export type EventID = string
@@ -380,8 +384,6 @@ export type RpcOutput = { output?: any }
 export type PermissionReply = "once" | "always" | "reject"
 
 export type PtyID = string
-
-export type JobStatus = "running" | "completed" | "error" | "cancelled"
 
 export type JobTime = { started: number; completed?: number }
 
@@ -1462,9 +1464,9 @@ export type SessionBackgroundJob = {
   id: string
   notificationID: SessionMessageID
   completionID: SessionMessageID
-  kind: "shell" | "subagent" | "image" | "video" | "codemode"
+  kind: JobKind
   title?: string
-  status: "running" | "completed" | "error" | "cancelled"
+  status: JobStatus
   taskStatus?: "compacted"
   started: number
   completed?: number

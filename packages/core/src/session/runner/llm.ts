@@ -298,7 +298,6 @@ const layer = Layer.effect(
       let mediaRecoveries = MAX_MEDIA_RECOVERIES
       let recoverSignature = true
       let recoverContinuation = true
-      let retryAttempt: number | undefined
       return yield* Effect.gen(function* () {
         while (true) {
           // Compaction recovery and retries must pass the same durable gate as a fresh drain.
@@ -307,7 +306,7 @@ const layer = Layer.effect(
           const loaded =
             initial ??
             (yield* prepareContext(sessionID).pipe(
-              Effect.flatMap(retryAttempt === undefined ? loadContext : context.load),
+              Effect.flatMap(retry.attempt() === undefined ? loadContext : context.load),
             ))
           initial = undefined
           const estimate = SessionCompaction.estimatePrompt(loaded)
@@ -399,7 +398,7 @@ const layer = Layer.effect(
                 executeTool: (call) => plugins.awaitActivation.pipe(Effect.andThen(prepared.executeTool(call))),
               },
               ...(endsTurnTool === undefined ? {} : { endsTurnTool }),
-              retryAttempt,
+              retryAttempt: retry.attempt(),
               retry: (cause, error, proposed) =>
                 retry.decide({
                   cause,
@@ -441,7 +440,6 @@ const layer = Layer.effect(
               }),
             })
             .pipe(Effect.provideService(Environment.CurrentWorkingDirectory, activeCwd))
-          retryAttempt = undefined
           yield* retry.settle(outcome._tag === "Completed" || outcome._tag === "OutputLimit" ? "completed" : "failed")
           const completed = yield* SessionStep.Outcome.$match(outcome, {
             Completed: Effect.fnUntraced(function* (outcome) {
@@ -453,7 +451,6 @@ const layer = Layer.effect(
               return outcome.needsContinuation
             }),
             Retry: Effect.fnUntraced(function* (outcome) {
-              retryAttempt = outcome.decision.attempt
               yield* retry
                 .wait({
                   decision: outcome.decision,

@@ -50,6 +50,8 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
+import { invocation } from "./fixture/subagent"
+import { offlineModels } from "./fixture/models"
 import { ID } from "@opencode/core/model"
 import { daemonShells } from "./fixture/shell-daemon"
 import {
@@ -83,6 +85,7 @@ const it = testEffect(
       CodeModeSnapshotFile.node,
       Session.node,
     ]),
+    [offlineModels],
   ),
 )
 
@@ -299,11 +302,6 @@ describe("SessionExecution lifecycle", () => {
     const interrupted = Effect.runSyncExit(Effect.interrupt)
     expect(SessionExecution.terminal(interrupted)).toEqual({ type: "interrupted", reason: "shutdown" })
     expect(SessionExecution.terminal(interrupted, "user")).toEqual({ type: "interrupted", reason: "user" })
-    const declined = Exit.failCause(
-      Cause.annotate(Cause.interrupt(), Context.make(SessionRunner.InterruptionReason, "user")),
-    )
-    expect(SessionExecution.terminal(declined)).toEqual({ type: "interrupted", reason: "user" })
-    expect(SessionExecution.terminal(declined, "shutdown")).toEqual({ type: "interrupted", reason: "shutdown" })
   })
 
   it.effect("resumes a directly driven child after execution teardown", () =>
@@ -2107,6 +2105,54 @@ describe("SessionRestart background recovery", () => {
       )
     }
   }
+
+  it.live("replays a failed invocation without charging its successor a second restart attempt", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessions = yield* Session.Service
+      const jobs = yield* Job.Service
+      const bus = yield* Bus.Service
+      const directory = yield* tmpdirScoped()
+      const parent = yield* sessions.create({ location: { directory: AbsolutePath.make(directory.path) } })
+      const child = yield* sessions.create({ parentID: parent.id })
+      const first = yield* invocation(parent.id, child.id)
+      yield* bus.publish(SessionEvent.Execution.Failed, {
+        sessionID: child.id,
+        error: { type: "unknown", message: "Recorded failure" },
+      })
+      const recovery = {
+        kind: "subagent" as const,
+        parentSessionID: parent.id,
+        childSessionID: child.id,
+        agent: first.agent,
+        description: first.description,
+      }
+      yield* jobs.recordSubagentReport({
+        notificationID: SessionMessage.ID.create(),
+        status: "error",
+        error: "Recorded failure",
+        recovery: { ...recovery, experimental: { subagent: first } },
+      })
+      const next = yield* invocation(parent.id, child.id, { resumed: true })
+      yield* jobs.start({
+        id: child.id,
+        type: "subagent",
+        background: true,
+        recovery: { ...recovery, experimental: { subagent: next } },
+        run: Effect.never,
+      })
+      yield* database.db.update(SessionTable).set({ time_suspended: 1 }).where(eq(SessionTable.id, child.id)).run()
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const restarted = yield* Job.make.pipe(Scope.provide(scope))
+      const context = yield* buildExecution(scope, () => Effect.never, undefined, restarted)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      expect(yield* attempts(database, child.id)).toBe(1)
+      expect(yield* SessionInbox.list(database.db, parent.id)).toMatchObject([
+        { id: `${first.promptID}_completion`, payload: { text: expect.stringContaining("Recorded failure") } },
+      ])
+    }),
+  )
 
   it.effect("resumes a background subagent and notifies its parent exactly once", () =>
     Effect.gen(function* () {
