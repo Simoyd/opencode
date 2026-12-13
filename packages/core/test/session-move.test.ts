@@ -558,7 +558,7 @@ describe("Session.move", () => {
   )
 
   for (const removed of [false, true]) {
-    it.effect(`moves children from the ${removed ? "removed" : "same"} source with their parent`, () =>
+    it.effect(`keeps child placement independent when a parent leaves the ${removed ? "removed" : "same"} source`, () =>
       tmpdirScoped().pipe(
         Effect.flatMap((tmp) =>
           Effect.gen(function* () {
@@ -581,8 +581,10 @@ describe("Session.move", () => {
 
             yield* session.move({ sessionID: parent.id, directory: destination })
 
-            for (const id of [parent.id, child.id, grandchild.id]) {
-              expect((yield* session.get(id)).location.directory).toBe(destination)
+            expect((yield* session.get(parent.id)).location.directory).toBe(destination)
+            expect(yield* session.inbox(parent.id)).toEqual([])
+            for (const id of [child.id, grandchild.id]) {
+              expect((yield* session.get(id)).location.directory).toBe(source)
               expect(yield* session.inbox(id)).toEqual([])
             }
             expect((yield* session.get(elsewhere.id)).location.directory).toBe(other)
